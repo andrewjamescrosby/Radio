@@ -114,21 +114,47 @@ async function search(q, cc) {
   if (cc) p.set('countrycode', cc);
   return rb('/json/stations/search?' + p);
 }
-// Prefer the station actually called what we asked for. A loose match (e.g. "JOY Hits"
-// for "Hits Radio") is only used if every word we asked for is in its name.
+// Pick the station that is the one asked for, not a spin-off. Searching "Fun Kids" also
+// finds "Fun Kids Junior"; searching "Heart UK" finds "Heart 80s". So: exact name wins;
+// otherwise prefer names with every word asked for and the fewest extra words, and never
+// a spin-off (junior, 80s, xmas…) unless asked for. Ties go to most votes.
+const SPINOFF = /\b(junior|kids?|extra|xtra|plus|chill|dance|xmas|christmas|unwind|relax|party|throwback|classic|gold|country|hits?|70s|80s|90s|00s|2000s|lite|soft|rock|indie|jazz|news|talk|sport|\d)\b/;
+const words = t => t.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
+// words that don't have to appear in a match ('Heart UK' may be listed as plain 'Heart')
+const OPTIONAL = new Set(['uk', 'fm', 'the', 'bbc']);
+const FILLER = new Set(['radio', 'uk', 'fm', 'the', 'bbc', 'national', 'england', 'london', 'live', 'stream', 'aac', 'mp3', 'hd', 'hq']);
 function pickBest(list, want) {
-  const norm = t => t.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const w = norm(want).replace(/ uk$/, '');
-  const words = w.split(' ');
-  const named = list.map(s => ({ s, n: norm(s.name).replace(/ uk$/, '') }));
-  return (named.find(x => x.n === w)
-    || named.filter(x => x.n.startsWith(w + ' ')).sort((a, b) => a.n.length - b.n.length)[0]
-    || named.find(x => words.every(k => x.n.split(' ').includes(k))))?.s || null;
+  const w = words(want), wj = w.join(' ');
+  const exact = list.find(s => words(s.name).join(' ') === wj);
+  if (exact) return exact;
+  let best = null, bestScore = -1e9;
+  list.forEach((s, i) => {
+    const n = words(s.name);
+    if (!w.filter(x => !OPTIONAL.has(x)).every(x => n.includes(x))) return;
+    const extra = n.filter(x => !w.includes(x));
+    if (extra.some(x => SPINOFF.test(x))) return; // never a spin-off we didn't ask for
+    let score = -i * 0.1; // list comes sorted by votes
+    score -= extra.filter(x => !FILLER.has(x)).length * 10;
+    score -= extra.length; // fewer extra words of any kind
+    if (score > bestScore) { bestScore = score; best = s; }
+  });
+  return best; // no proper match: null, so the app shows initials rather than a wrong logo
 }
+const LOOKV = 'radio.lookup2.';
 async function lookupAll(force) {
   let changed = false;
+  // stations matched by the old, cruder picker get looked up again once
+  let redo = false;
+  try { redo = !localStorage.getItem(LOOKV + (profile?.id ?? 'local')); } catch { }
   for (const s of presets) {
-    if (!s.find || (!force && s.url && s.logo)) continue;
+    if (!s.find || (!force && !redo && s.url && s.logo)) continue;
+    if (redo && !force) {
+      try {
+        const best = pickBest(await search(s.find, s.cc), s.find);
+        if (best?.url_resolved && best.url_resolved !== s.url) { s.url = best.url_resolved; s.logo = best.favicon || ''; delete s.tile; changed = true; }
+      } catch { }
+      continue;
+    }
     try {
       const best = pickBest(await search(s.find, s.cc), s.find);
       if (best) {
@@ -139,6 +165,7 @@ async function lookupAll(force) {
       } else if (force && s.logo) { s.logo = ''; delete s.tile; changed = true; } // no proper match: initials beat a wrong logo
     } catch { }
   }
+  if (redo) try { localStorage.setItem(LOOKV + (profile?.id ?? 'local'), '1'); } catch { }
   if (changed) { save(); render(); }
   return changed;
 }
