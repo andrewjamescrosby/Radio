@@ -18,7 +18,7 @@ A landscape radio dial for up to ten live internet stations per person. Swipe to
 
 ## First deploy (once) — GitHub-linked
 1. Push this repo to GitHub as a public repo, `radio`.
-2. Create the database once and add its id: `npx wrangler login`, `npx wrangler d1 create radio`, paste the `database_id` into `wrangler.toml`, commit and push. Then `npx wrangler d1 execute radio --remote --file=schema.sql`.
+2. Cloudflare dashboard → Storage & databases → D1 → Create database, named `radio`. Put its ID into `wrangler.toml` as `database_id`, commit and push. The tables create themselves on first use.
 3. Cloudflare dashboard → Workers & Pages → Create → Import a repository → pick `radio`. Build command: none. Deploy command: `npx wrangler deploy`.
 4. From then on every push to `main` deploys itself. Cloudflare does the build, so no GitHub Actions minutes are used.
 
