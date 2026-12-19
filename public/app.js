@@ -189,33 +189,68 @@ function setIcon() {
   $('pi').innerHTML = playing ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>' : '<path d="M7 4l13 8-13 8z"/>';
   $('play').setAttribute('aria-label', playing ? 'Stop' : 'Play');
 }
+// Each start() gets a number; events from an older attempt (e.g. while you swipe past
+// stations) are ignored, so switching never shows a false error.
+let gen = 0, tries = 0, retryT = null;
 function stopStream() {
+  gen++; clearTimeout(retryT);
   if (hls) { hls.destroy(); hls = null; }
   audio.pause(); audio.removeAttribute('src'); audio.load();
 }
-async function start() {
+async function start(isRetry = false) {
   const s = presets[cur];
   if (!s?.url) { status('No stream link yet — open Presets to set one'); return; }
+  if (!isRetry) tries = 0;
   stopStream();
-  status('Tuning…');
+  const g = gen;
+  playing = true; setIcon();
+  status(isRetry ? 'Reconnecting…' : 'Tuning…');
   const isHls = /\.m3u8(\?|$)/i.test(s.url);
   try {
     if (isHls && !audio.canPlayType('application/vnd.apple.mpegurl') && window.Hls?.isSupported()) {
-      hls = new Hls({ liveDurationInfinity: true });
-      hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) fail(); });
+      hls = new Hls({ liveDurationInfinity: true, manifestLoadingMaxRetry: 4, levelLoadingMaxRetry: 4, fragLoadingMaxRetry: 6 });
+      hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal && g === gen) trouble(g); });
       hls.loadSource(s.url); hls.attachMedia(audio);
     } else audio.src = s.url;
     await audio.play();
-    playing = true; setIcon(); media();
-  } catch (e) { fail(); }
+    if (g !== gen) return;
+    tries = 0; media();
+  } catch (e) {
+    if (g !== gen || e?.name === 'AbortError') return; // superseded by a newer tune
+    if (e?.name === 'NotAllowedError') { playing = false; setIcon(); status('Tap play to listen'); return; }
+    trouble(g);
+  }
 }
-function fail() {
+// A stream dropped or wouldn't start: retry quietly, then look up a fresh link, then give up.
+async function trouble(g) {
+  if (g !== gen || !playing) return;
+  tries++;
+  if (tries <= 2) { status('Reconnecting…'); retryT = setTimeout(() => g === gen && start(true), 1500 * tries); return; }
+  if (tries === 3) {
+    const s = presets[cur];
+    status('Finding a fresh link…');
+    try {
+      const best = pickBest(await search(s.find || s.name, s.cc), s.find || s.name);
+      if (g !== gen) return;
+      if (best?.url_resolved && best.url_resolved !== s.url) { s.url = best.url_resolved; if (best.favicon) s.logo = best.favicon; save(); }
+    } catch { }
+    if (g === gen) start(true);
+    return;
+  }
   playing = false; setIcon();
-  status('Couldn’t reach this stream — try Refresh links in Presets');
+  status(`Can’t reach ${presets[cur]?.name || 'this station'} just now`);
 }
-audio.addEventListener('playing', () => status('Live', true));
+audio.addEventListener('playing', () => { tries = 0; status('Live', true); });
 audio.addEventListener('waiting', () => playing && status('Buffering…'));
-audio.addEventListener('error', () => playing && fail());
+// only a real error on the stream we're actually playing counts
+audio.addEventListener('error', () => { if (playing && audio.getAttribute('src') !== null) trouble(gen); });
+audio.addEventListener('ended', () => { if (playing) trouble(gen); }); // live streams shouldn't end
+// stalled for 15s with no data: reconnect
+let stallT;
+audio.addEventListener('stalled', () => { clearTimeout(stallT); const g = gen; stallT = setTimeout(() => { if (g === gen && playing && audio.readyState < 3) trouble(g); }, 15000); });
+audio.addEventListener('timeupdate', () => clearTimeout(stallT));
+// phone back online after a dead spot: pick up again
+addEventListener('online', () => { if (playing) start(true); });
 function tune(i) {
   cur = i; try { localStorage.setItem(CKEY + '.' + (profile?.id ?? 'local'), i); } catch { }
   showNow();
