@@ -32,11 +32,31 @@ function ensureSchema(db) {
   return ready;
 }
 
+// Station logos, fetched here so the app gets them from its own address: hosts that
+// block hotlinking still show, and the app can read the pixels to pick a dark tile
+// for white logos. Images only, up to 1 MB, cached a week at Cloudflare's edge.
+async function logo(u) {
+  const src = httpUrl(u);
+  if (!src) return new Response('bad logo link', { status: 400, headers: cors });
+  try {
+    const r = await fetch(src, { headers: { 'user-agent': 'radio.blyzard.com logo fetch', accept: 'image/*' }, cf: { cacheTtl: 604800, cacheEverything: true }, redirect: 'follow' });
+    const type = r.headers.get('content-type') || '';
+    const size = +(r.headers.get('content-length') || 0);
+    if (!r.ok || !/^image\//i.test(type) || size > 1048576) return new Response('no logo', { status: 404, headers: cors });
+    const body = await r.arrayBuffer();
+    if (body.byteLength > 1048576) return new Response('logo too large', { status: 413, headers: cors });
+    return new Response(body, { headers: { 'content-type': type, 'cache-control': 'public, max-age=604800', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'", ...cors } });
+  } catch {
+    return new Response('logo unreachable', { status: 502, headers: cors });
+  }
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
+    if (url.pathname === '/api/logo') return logo(url.searchParams.get('u'));
 
     try {
       const parts = url.pathname.split('/').filter(Boolean); // ['api','people',id,'presets']

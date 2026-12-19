@@ -23,7 +23,9 @@ const MIRRORS = ['de1', 'de2', 'fi1', 'nl1'].map(m => `https://${m}.api.radio-br
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const initials = n => esc((n || '?').replace(/^BBC\s+/i, '').split(/\s+/).map(w => w[0]).join('').slice(0, 3).toUpperCase());
 const tileCls = s => s.tile === 'dark' ? ' dk' : '';
-const logoHTML = s => s.logo ? `<img src="${esc(s.logo)}" alt="" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('b'),{textContent:'${initials(s.name)}'}))">` : `<b>${initials(s.name)}</b>`;
+// logos come through our own /api/logo, so blocked hosts still show and white logos can be measured
+const logoSrc = u => /^https?:\/\//i.test(u || '') ? '/api/logo?u=' + encodeURIComponent(u) : (u || '');
+const logoHTML = s => s.logo ? `<img src="${esc(logoSrc(s.logo))}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('b'),{textContent:'${initials(s.name)}'}))">` : `<b>${initials(s.name)}</b>`;
 
 let presets, cur = 0, playing = false, hls = null, wantWake = true, lock = null;
 let profile = null; // {id, name}
@@ -112,9 +114,16 @@ async function search(q, cc) {
   if (cc) p.set('countrycode', cc);
   return rb('/json/stations/search?' + p);
 }
+// Prefer the station actually called what we asked for. A loose match (e.g. "JOY Hits"
+// for "Hits Radio") is only used if every word we asked for is in its name.
 function pickBest(list, want) {
-  const w = want.toLowerCase();
-  return list.find(s => s.name.trim().toLowerCase() === w) || list[0];
+  const norm = t => t.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const w = norm(want).replace(/ uk$/, '');
+  const words = w.split(' ');
+  const named = list.map(s => ({ s, n: norm(s.name).replace(/ uk$/, '') }));
+  return (named.find(x => x.n === w)
+    || named.filter(x => x.n.startsWith(w + ' ')).sort((a, b) => a.n.length - b.n.length)[0]
+    || named.find(x => words.every(k => x.n.split(' ').includes(k))))?.s || null;
 }
 async function lookupAll(force) {
   let changed = false;
@@ -124,9 +133,10 @@ async function lookupAll(force) {
       const best = pickBest(await search(s.find, s.cc), s.find);
       if (best) {
         if (best.url_resolved && (force || !s.url)) s.url = best.url_resolved;
-        if (best.favicon) s.logo = best.favicon;
+        const lg = best.favicon || (force ? '' : s.logo);
+        if (lg !== s.logo) { s.logo = lg; delete s.tile; } // new logo: measure its tile again
         changed = true;
-      }
+      } else if (force && s.logo) { s.logo = ''; delete s.tile; changed = true; } // no proper match: initials beat a wrong logo
     } catch { }
   }
   if (changed) { save(); render(); }
@@ -154,7 +164,7 @@ function checkTile(s) {
     } catch { delete s._checking; }
   };
   im.onerror = () => { delete s._checking; };
-  im.src = s.logo;
+  im.src = logoSrc(s.logo);
 }
 function render() {
   presets.forEach(checkTile);
