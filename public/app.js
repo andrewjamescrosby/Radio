@@ -169,8 +169,8 @@ strip.addEventListener('click', e => {
   const i = +b.dataset.i;
   if (i === cur) toggle(); else { goTo(i); tune(i); }
 });
-$('prev').onclick = () => { if (cur > 0) { goTo(cur - 1); } };
-$('next').onclick = () => { if (cur < presets.length - 1) { goTo(cur + 1); } };
+$('prev').onclick = () => { const i = centred(); if (i > 0) goTo(i - 1); };
+$('next').onclick = () => { const i = centred(); if (i < presets.length - 1) goTo(i + 1); };
 addEventListener('keydown', e => {
   if (document.querySelector('dialog[open]')) return;
   if (e.key === 'ArrowLeft') $('prev').click();
@@ -260,6 +260,23 @@ $('wake').onclick = async () => {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !lock) acquire(); });
 // some browsers want a tap before granting it
 addEventListener('pointerdown', () => { if (wantWake && !lock) acquire(); }, { once: false, passive: true });
+
+// light / dark, remembered on this device (dark by default)
+function themeUI() {
+  const light = document.documentElement.dataset.theme === 'light';
+  document.querySelector('meta[name=theme-color]').content = light ? '#eceef1' : '#0d0e10';
+  $('theme').innerHTML = light
+    ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>'
+    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+  $('theme').title = light ? 'Switch to dark' : 'Switch to light';
+}
+$('theme').onclick = () => {
+  const light = document.documentElement.dataset.theme !== 'light';
+  if (light) document.documentElement.dataset.theme = 'light'; else delete document.documentElement.dataset.theme;
+  try { localStorage.setItem('radio.theme', light ? 'light' : 'dark'); } catch { }
+  themeUI();
+};
+themeUI();
 
 $('full').onclick = async () => {
   try {
@@ -404,4 +421,29 @@ if (profile) { $('who').textContent = profile.name; pull(); }
 else openPick(); // first open on this device: pick who you are
 lookupAll(false); // fills in any missing stream links and logos on first run
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+
+/* ---------- auto-update: when a new version is pushed, reload into it ---------- */
+// Checks when the app comes back on screen and every 15 minutes. Never interrupts a station:
+// if something is playing, it waits until you stop.
+const FILES = ['index.html', 'app.js'];
+const sig = async () => {
+  const t = await Promise.all(FILES.map(f => fetch(f, { cache: 'no-store' }).then(r => r.ok ? r.text() : '')));
+  let h = 0; for (const c of t.join('\u0000')) h = (h * 31 + c.charCodeAt(0)) | 0; return h;
+};
+let baseSig = null, updateReady = false;
+sig().then(s => baseSig = s).catch(() => { });
+async function checkUpdate() {
+  if (baseSig === null || updateReady) return;
+  try {
+    if ((await sig()) !== baseSig) { updateReady = true; applyUpdate(); }
+  } catch { }
+}
+function applyUpdate() {
+  if (!updateReady) return;
+  if (playing) { status('Update ready — it’ll load when you stop', true); return; }
+  location.reload();
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate(); });
+setInterval(checkUpdate, 15 * 60 * 1000);
+audio.addEventListener('pause', () => setTimeout(applyUpdate, 300));
 }
