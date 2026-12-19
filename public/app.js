@@ -146,14 +146,14 @@ function pickBest(list, want) {
 const icon = d => `https://www.google.com/s2/favicons?domain=${d}&sz=256`;
 const KNOWN = {
   'heart uk': { logo: icon('heart.co.uk') },
-  'hits radio': { logo: icon('hitsradio.co.uk') },
-  'absolute 80s': { logo: icon('absoluteradio.co.uk') },
+  'absolute 80s': { logo: icon('absoluteradio.co.uk'), search: 'Absolute Radio 80s' }, // listed under its full name
+  'hits radio': { logo: icon('planetradio.co.uk') },
   'classic fm': { logo: icon('classicfm.com') },
   'fip': { logo: icon('radiofrance.fr') },
   'capital uk': { url: 'https://media-ssl.musicradio.com/CapitalUK', logo: icon('capitalfm.com') },
   'fun kids': { logo: icon('funkidslive.com') },
 };
-const LOOKV = 'radio.lookup4.';
+const LOOKV = 'radio.lookup5.';
 async function lookupAll(force) {
   let changed = false;
   // after a matching or logo fix, every device does one full refresh of links and logos
@@ -164,7 +164,7 @@ async function lookupAll(force) {
     if (!s.find || (!force && s.url && s.logo)) continue;
     const known = KNOWN[s.find.toLowerCase()] || {};
     let best = null;
-    try { best = pickBest(await search(s.find, s.cc), s.find); } catch { }
+    try { best = pickBest(await search(known.search || s.find, s.cc), known.search || s.find); } catch { }
     const url = known.url || best?.url_resolved || '';
     const lg = known.logo || best?.favicon || (force ? '' : s.logo); // no proper match: initials beat a wrong logo
     if (url && (force || !s.url) && url !== s.url) { s.url = url; changed = true; }
