@@ -27,7 +27,8 @@ function ensureSchema(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS people (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, created_at TEXT NOT NULL DEFAULT (datetime('now')))`),
     db.prepare(`CREATE TABLE IF NOT EXISTS presets (person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE, position INTEGER NOT NULL CHECK (position BETWEEN 1 AND 10), name TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', logo TEXT NOT NULL DEFAULT '', find TEXT NOT NULL DEFAULT '', cc TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (person_id, position))`),
     db.prepare(`INSERT OR IGNORE INTO people (name) VALUES ('Andrew'), ('Vicky'), ('Ben')`),
-  ]).catch(e => { ready = null; throw e; });
+  ]).then(() => db.prepare(`ALTER TABLE presets ADD COLUMN tile TEXT NOT NULL DEFAULT ''`).run().catch(() => { /* already there */ }))
+    .catch(e => { ready = null; throw e; });
   return ready;
 }
 
@@ -77,7 +78,7 @@ export default {
       if (parts.length === 4 && parts[3] === 'presets') {
         if (req.method === 'GET') {
           const { results } = await db.prepare(
-            'SELECT name, url, logo, find, cc FROM presets WHERE person_id = ? ORDER BY position'
+            'SELECT name, url, logo, find, cc, tile FROM presets WHERE person_id = ? ORDER BY position'
           ).bind(id).all();
           return json(results);
         }
@@ -85,9 +86,9 @@ export default {
           const list = await req.json();
           if (!Array.isArray(list)) return json({ error: 'expected a list' }, 400);
           const rows = list.slice(0, MAX).map((p, i) => [
-            id, i + 1, clean(p.name, 60) || 'Station', httpUrl(p.url), httpUrl(p.logo), clean(p.find, 100), clean(p.cc, 2).toUpperCase(),
+            id, i + 1, clean(p.name, 60) || 'Station', httpUrl(p.url), httpUrl(p.logo), clean(p.find, 100), clean(p.cc, 2).toUpperCase(), p.tile === 'dark' ? 'dark' : p.tile === 'light' ? 'light' : '',
           ]);
-          const ins = db.prepare('INSERT INTO presets (person_id, position, name, url, logo, find, cc) VALUES (?,?,?,?,?,?,?)');
+          const ins = db.prepare('INSERT INTO presets (person_id, position, name, url, logo, find, cc, tile) VALUES (?,?,?,?,?,?,?,?)');
           await db.batch([
             db.prepare('DELETE FROM presets WHERE person_id = ?').bind(id),
             ...rows.map(r => ins.bind(...r)),

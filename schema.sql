@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS presets (
   logo      TEXT NOT NULL DEFAULT '',
   find      TEXT NOT NULL DEFAULT '',
   cc        TEXT NOT NULL DEFAULT '',
+  tile      TEXT NOT NULL DEFAULT '', -- '', 'light' or 'dark' (logo background)
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (person_id, position)
 );

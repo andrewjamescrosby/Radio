@@ -21,7 +21,7 @@ body{margin:0;color:var(--ink);font:16px/1.4 Geist,system-ui,sans-serif;overflow
   padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);user-select:none}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
 button:focus-visible,input:focus-visible{outline:3px solid var(--or);outline-offset:2px}
-#app{height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:4px;padding:8px 14px}
+#app{height:100%;display:grid;grid-template-rows:auto minmax(0,1fr);gap:4px;padding:8px 14px;position:relative}
 
 header{display:flex;align-items:center;gap:14px}
 #logo{width:52px;height:52px;border-radius:10px;background:var(--tile);display:grid;place-items:center;overflow:hidden;flex:none}
@@ -43,11 +43,12 @@ header{display:flex;align-items:center;gap:14px}
 #strip{position:absolute;inset:0;z-index:1;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;align-items:stretch;overscroll-behavior-x:contain}
 #strip::-webkit-scrollbar{display:none}
 .pad{flex:0 0 50%}
-.st{flex:0 0 clamp(220px,44vw,520px);scroll-snap-align:center;scroll-snap-stop:always;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--ink);position:relative;padding:0 10px}
-.st .lg{height:calc(100% - 64px);aspect-ratio:1;width:auto;max-width:100%;border-radius:22px;background:var(--tile);display:grid;place-items:center;overflow:hidden;opacity:.4;transform:scale(.86);transition:opacity .2s,transform .2s;box-shadow:0 6px 24px var(--shade)}
+.st{flex:0 0 calc(var(--lg, 260px) + 20px);scroll-snap-align:center;scroll-snap-stop:always;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--ink);position:relative;padding:0}
+.st .lg{height:calc(100% - 44px);aspect-ratio:1;width:auto;max-width:100%;border-radius:22px;background:var(--tile);display:grid;place-items:center;overflow:hidden;opacity:.4;transform:scale(.86);transition:opacity .2s,transform .2s;box-shadow:0 6px 24px var(--shade)}
+.st .lg.dk,#list .lg.dk,#logo.dk{background:#26292e}
 .st .lg img{width:100%;height:100%;object-fit:contain;padding:8%}
 .st .lg b{color:#141517;font-size:clamp(28px,9vh,72px)}
-.st .nm{font-size:16px;font-weight:500;opacity:.55;text-align:center;line-height:1.15}
+.st .nm{font-size:17px;font-weight:500;opacity:.55;text-align:center;line-height:1.15}
 .st .no{font-size:13px;color:var(--mut)}
 .st.cur .lg{opacity:1;transform:scale(1)}
 .st.cur .nm{opacity:1}
@@ -57,13 +58,16 @@ header{display:flex;align-items:center;gap:14px}
 .nav{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:72px;color:var(--ink);opacity:.45;font-size:32px;z-index:2}
 #prev{left:2px}#next{right:2px}
 
-footer{display:flex;align-items:center;gap:12px}
+/* controls float over the dial's lower corners; the centre stays clear for the chosen station */
+footer{position:absolute;left:14px;right:14px;bottom:calc(8px + env(safe-area-inset-bottom));display:flex;align-items:flex-end;gap:12px;z-index:3;pointer-events:none}
+footer>*{pointer-events:auto}
+#right{margin-left:auto;display:flex;flex-direction:column;align-items:flex-end;gap:8px;width:min(24vw,220px)}
 #play{width:clamp(76px,22vh,104px);height:clamp(76px,22vh,104px);box-shadow:0 4px 18px #ff5a1455;border-radius:50%;background:var(--or);color:#fff;display:grid;place-items:center;flex:none}
 #play svg{width:44%;height:44%}
 #mic{width:60px;height:60px;border-radius:50%;background:var(--surf);color:var(--ink);display:grid;place-items:center;flex:none}
 #mic svg{width:23px;height:23px}
 #mic.on{background:var(--surf2);color:var(--or)}
-#vol{flex:1;accent-color:var(--or);height:44px}
+#vol{width:100%;accent-color:var(--or);height:36px}
 #hint{color:var(--mut);font-size:13px}
 
 dialog{border:0;border-radius:18px;padding:0;width:min(760px,96vw);max-height:92vh;background:var(--bg);color:var(--ink)}
@@ -128,8 +132,10 @@ input[type=text],input[type=url],input[type=search]{width:100%;font:16px Geist,s
   <footer>
     <button id="play" aria-label="Play"><svg id="pi" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg></button>
     <button id="mic" aria-label="Say a station"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
-    <input id="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+    <div id="right">
     <button id="bufbtn" title="Tap to change how much audio is held before playing" style="min-height:48px;padding:0 16px;border-radius:24px;background:var(--surf);color:var(--ink);font-size:15px;font-weight:500;flex:none">Buffer</button>
+    <input id="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+    </div>
   </footer>
 </div>
 <div id="rotate">Turn your phone sideways for the full dial</div>
@@ -161,6 +167,8 @@ input[type=text],input[type=url],input[type=search]{width:100%;font:16px Geist,s
     <label for="fn">Name on the dial</label><input id="fn" type="text">
     <label for="fu">Stream link</label><input id="fu" type="url" placeholder="https://…">
     <label for="fl">Logo link (optional)</label><input id="fl" type="url" placeholder="https://…">
+    <label for="ft">Logo background</label>
+    <select id="ft" style="width:100%;font:16px Geist,system-ui;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surf);color:var(--ink)"><option value="light">Light (most logos)</option><option value="dark">Dark (for white logos)</option></select>
     <div class="row"><button class="btn pri" id="save">Save</button><button class="btn" id="test">Test</button><button class="btn" id="del" style="margin-left:auto">Remove</button></div>
   </div>
 </dialog>

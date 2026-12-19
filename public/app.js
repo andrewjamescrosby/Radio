@@ -22,6 +22,7 @@ const SEED = [
 const MIRRORS = ['de1', 'de2', 'fi1', 'nl1'].map(m => `https://${m}.api.radio-browser.info`);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const initials = n => esc((n || '?').replace(/^BBC\s+/i, '').split(/\s+/).map(w => w[0]).join('').slice(0, 3).toUpperCase());
+const tileCls = s => s.tile === 'dark' ? ' dk' : '';
 const logoHTML = s => s.logo ? `<img src="${esc(s.logo)}" alt="" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('b'),{textContent:'${initials(s.name)}'}))">` : `<b>${initials(s.name)}</b>`;
 
 let presets, cur = 0, playing = false, hls = null, wantWake = true, lock = null;
@@ -53,7 +54,7 @@ async function api(path, opts = {}) {
 }
 let pushT;
 function save() {
-  try { localStorage.setItem(pkey(), JSON.stringify(presets)); } catch { }
+  try { localStorage.setItem(pkey(), JSON.stringify(presets, (k, v) => k === '_checking' ? undefined : v)); } catch { }
   if (!profile) return;
   clearTimeout(pushT);
   pushT = setTimeout(() => api(`/people/${profile.id}/presets`, { method: 'PUT', body: JSON.stringify(presets) }).catch(() => { }), 600);
@@ -134,10 +135,35 @@ async function lookupAll(force) {
 
 /* ---------- dial ---------- */
 const strip = $('strip');
+// A logo that's white on see-through vanishes on a light tile. Measure it once and
+// remember: mostly-light logos get a dark tile. Needs the logo host to allow it (CORS);
+// if not, the tile can be set by hand in Presets.
+function checkTile(s) {
+  if (!s.logo || s.tile || s._checking) return;
+  s._checking = true;
+  const im = new Image(); im.crossOrigin = 'anonymous'; im.referrerPolicy = 'no-referrer';
+  im.onload = () => {
+    try {
+      const c = document.createElement('canvas'); c.width = c.height = 32;
+      const x = c.getContext('2d'); x.drawImage(im, 0, 0, 32, 32);
+      const d = x.getImageData(0, 0, 32, 32).data;
+      let lum = 0, n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 40) { lum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; n++; }
+      s.tile = n > 20 && lum / n > 215 ? 'dark' : 'light';
+      delete s._checking; save(); if (s.tile === 'dark') render();
+    } catch { delete s._checking; }
+  };
+  im.onerror = () => { delete s._checking; };
+  im.src = s.logo;
+}
 function render() {
+  presets.forEach(checkTile);
   strip.innerHTML = '<div class="pad"></div>' + presets.map((s, i) =>
-    `<button class="st${i === cur ? ' cur' : ''}" data-i="${i}"><span class="no">${i + 1}</span><span class="lg">${logoHTML(s)}</span><span class="nm">${esc(s.name)}</span></button>`
+    `<button class="st${i === cur ? ' cur' : ''}" data-i="${i}"><span class="no">${i + 1}</span><span class="lg${tileCls(s)}">${logoHTML(s)}</span><span class="nm">${esc(s.name)}</span></button>`
   ).join('') + '<div class="pad"></div>';
+  // each station is as wide as its logo plus a small gap, so neighbours sit close
+  const lg = Math.max(120, $('dial').clientHeight - 44);
+  strip.style.setProperty('--lg', lg + 'px');
   // pads let first/last station reach the needle
   const w = strip.querySelector('.st')?.offsetWidth || 0;
   strip.querySelectorAll('.pad').forEach(p => p.style.flex = `0 0 calc(50% - ${w / 2}px)`);
@@ -182,7 +208,7 @@ addEventListener('keydown', e => {
 function showNow() {
   const s = presets[cur] || {};
   $('title').textContent = s.name || 'Radio';
-  $('logo').innerHTML = logoHTML(s);
+  $('logo').innerHTML = logoHTML(s); $('logo').classList.toggle('dk', s.tile === 'dark');
 }
 function status(t, live) { $('stxt').textContent = t; $('live').classList.toggle('on', !!live); }
 function setIcon() {
@@ -218,8 +244,8 @@ async function start(isRetry = false) {
     if (isHls && window.Hls?.isSupported()) {
       // hls.js rather than the phone's built-in player, so the buffer size is ours to set
       hls = new Hls({
-        liveDurationInfinity: true, ...(bufSecs > 10 ? { liveSyncDuration: bufSecs, liveMaxLatencyDuration: bufSecs + 90 } : {}),
-        maxBufferLength: Math.max(30, bufSecs + 30), maxMaxBufferLength: Math.max(180, bufSecs * 2), backBufferLength: 30,
+        liveDurationInfinity: true, liveMaxLatencyDuration: 900, maxLiveSyncPlaybackRate: 1,
+        maxBufferLength: 60, maxMaxBufferLength: Math.max(180, bufSecs * 2), backBufferLength: 30,
         manifestLoadingMaxRetry: 6, levelLoadingMaxRetry: 6, fragLoadingMaxRetry: 10, fragLoadingRetryDelay: 1000,
       });
       hls.on(Hls.Events.ERROR, (_, d) => {
@@ -291,8 +317,9 @@ async function feedStream(url, g) {
     pump();
     if (g !== gen || started) return;
     const a = ahead();
-    status(`Buffering ${Math.floor(a)} of ${bufSecs}s…`);
-    if (a >= Math.max(bufSecs, 0.5)) begin();
+    const startAt = Math.max(Math.min(bufSecs, 10), 0.5); // quick start; the rest builds while playing
+    status(`Buffering ${Math.floor(a)} of ${Math.ceil(startAt)}s…`);
+    if (a >= startAt) begin();
   });
   // Never sit in silence: if the buffer stops filling, play what we have;
   // if nothing arrives at all, hand the station to the phone's own player.
@@ -310,7 +337,7 @@ async function feedStream(url, g) {
       audio.play().then(() => { if (g === gen) { tries = 0; media(); } }).catch(() => g === gen && trouble(g));
       return;
     }
-    if (a >= 0.5 && (still > 6 || waited > bufSecs + 20)) { clearInterval(watch); begin(`Playing with ${Math.floor(a)}s buffered`); }
+    if (a >= 0.5 && (still > 6 || waited > Math.min(bufSecs, 10) + 20)) { clearInterval(watch); begin(`Playing with ${Math.floor(a)}s buffered`); }
   }, 1000);
   // download loop: read until the connection dies, then reconnect, for as long as this station is on
   (async () => {
@@ -366,7 +393,7 @@ async function trouble(g) {
   playing = false; setIcon();
   status(`Can’t reach ${presets[cur]?.name || 'this station'} just now`);
 }
-audio.addEventListener('playing', () => { tries = 0; status(bufSecs > 10 && ownBuffer ? `Live · ${bufSecs}s buffer` : 'Live', true); });
+audio.addEventListener('playing', () => { tries = 0; status('Live', true); pace(); });
 audio.addEventListener('waiting', () => playing && status('Buffering…'));
 // only a real error on the stream we're actually playing counts
 audio.addEventListener('error', () => { if (playing && !ownBuffer && audio.getAttribute('src') !== null) trouble(gen); });
@@ -451,7 +478,7 @@ const ed = $('ed'), one = $('one');
 let editing = -1;
 function renderList() {
   $('list').innerHTML = presets.map((s, i) =>
-    `<li data-i="${i}"><span class="grip" aria-label="Drag to reorder">≡</span><span class="lg">${logoHTML(s)}</span><span class="t">${i + 1}. ${esc(s.name)}<small>${esc(s.url || 'no stream link')}</small></span><button data-edit="${i}">Edit</button></li>`
+    `<li data-i="${i}"><span class="grip" aria-label="Drag to reorder">≡</span><span class="lg${tileCls(s)}">${logoHTML(s)}</span><span class="t">${i + 1}. ${esc(s.name)}<small>${esc(s.url || 'no stream link')}</small></span><button data-edit="${i}">Edit</button></li>`
   ).join('');
   $('add').disabled = presets.length >= MAX;
   $('add').style.opacity = presets.length >= MAX ? .4 : 1;
@@ -480,7 +507,7 @@ function openOne(i) {
   editing = i;
   const s = presets[i] || { name: '', url: '', logo: '' };
   $('onet').textContent = i < 0 ? 'Add a station' : 'Edit ' + s.name;
-  $('fn').value = s.name; $('fu').value = s.url; $('fl').value = s.logo || '';
+  $('fn').value = s.name; $('fu').value = s.url; $('fl').value = s.logo || ''; $('ft').value = s.tile === 'dark' ? 'dark' : 'light';
   $('q').value = s.find || s.name || ''; $('results').innerHTML = '';
   $('del').style.display = i < 0 ? 'none' : '';
   one.showModal();
@@ -502,7 +529,7 @@ $('q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefa
 $('results').addEventListener('click', e => {
   const li = e.target.closest('[data-k]'); if (!li) return;
   const s = found[+li.dataset.k];
-  $('fn').value = s.name.trim(); $('fu').value = s.url_resolved || s.url; $('fl').value = s.favicon || '';
+  $('fn').value = s.name.trim(); $('fu').value = s.url_resolved || s.url; $('fl').value = s.favicon || ''; $('ft').value = 'light';
   [...$('results').children].forEach(x => x.style.outline = x === li ? '2px solid var(--or)' : '');
 });
 const tester = new Audio();
@@ -517,7 +544,7 @@ $('test').onclick = async () => {
 };
 $('save').onclick = () => {
   testStop();
-  const s = { name: $('fn').value.trim() || 'Station', url: $('fu').value.trim(), logo: $('fl').value.trim(), find: $('q').value.trim() };
+  const s = { name: $('fn').value.trim() || 'Station', url: $('fu').value.trim(), logo: $('fl').value.trim(), find: $('q').value.trim(), tile: $('ft').value };
   if (editing < 0) presets.push(s); else presets[editing] = { ...presets[editing], ...s };
   save(); renderList(); one.close();
 };
@@ -535,8 +562,39 @@ function setBuf(v) {
   bufSecs = v;
   try { localStorage.setItem(BKEY, v); } catch { }
   $('buf').value = String(v); $('bufbtn').textContent = bufLabel(v);
-  if (playing) start(); // apply straight away
+  // no restart: a bigger buffer builds up by playing slightly slower; a smaller one jumps forward now
+  if (playing && cushion() > v + 5) skipTo(v);
+  pace();
 }
+
+/* ---------- growing the cushion without a pause ----------
+   Playing 4% slower (pitch kept) gains about 2.4 seconds of buffer a minute, so going from
+   10 seconds to 2 minutes takes about 45 minutes, and you shouldn't notice. Once the target
+   is reached it plays at normal speed. */
+const SLOW = 0.96;
+function cushion() {
+  if (hls && typeof hls.latency === 'number' && isFinite(hls.latency)) return hls.latency;
+  const b = audio.buffered; return b.length ? b.end(b.length - 1) - audio.currentTime : 0;
+}
+function skipTo(target) {
+  const b = hls ? audio.seekable : audio.buffered;
+  if (b.length) audio.currentTime = Math.max(audio.currentTime, b.end(b.length - 1) - Math.max(target, 2));
+}
+let growing = false;
+function pace() {
+  if (!playing || audio.paused || !ownBuffer) { if (audio.playbackRate !== 1) audio.playbackRate = 1; growing = false; return; }
+  const c = cushion();
+  const want = c < bufSecs - 1;
+  audio.preservesPitch = true;
+  const rate = want ? SLOW : 1;
+  if (audio.playbackRate !== rate) audio.playbackRate = rate;
+  const lost = /^Signal lost/.test($('stxt').textContent);
+  if (lost) { growing = want; return; }
+  if (want) status(`Live · buffer ${Math.floor(c)}s, building to ${bufLabel(bufSecs).replace('Buffer ', '')}`, true);
+  else if (growing) status(`Live · ${bufLabel(bufSecs).replace('Buffer ', '')} buffer`, true);
+  growing = want;
+}
+setInterval(pace, 3000);
 $('buf').value = String(bufSecs); $('bufbtn').textContent = bufLabel(bufSecs);
 $('buf').onchange = e => setBuf(+e.target.value);
 $('bufbtn').onclick = () => setBuf(BUFS[(BUFS.indexOf(bufSecs) + 1) % BUFS.length]);
