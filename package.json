@@ -1,0 +1,15 @@
+{
+  "name": "radio",
+  "version": "1.0.0",
+  "description": "A landscape radio dial for up to ten live internet stations. Swipe to tune, tap to play. Stream links and logos come from the open Radio Browser directory, and each preset's link can be changed in the app.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "wrangler": "^4.176.0"
+  }
+}

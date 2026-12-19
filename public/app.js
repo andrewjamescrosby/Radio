@@ -25,17 +25,76 @@ const initials = n => esc((n || '?').replace(/^BBC\s+/i, '').split(/\s+/).map(w 
 const logoHTML = s => s.logo ? `<img src="${esc(s.logo)}" alt="" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('b'),{textContent:'${initials(s.name)}'}))">` : `<b>${initials(s.name)}</b>`;
 
 let presets, cur = 0, playing = false, hls = null, wantWake = true, lock = null;
+let profile = null; // {id, name}
 const audio = new Audio();
 audio.preload = 'none';
+const PKEY = 'radio.profile';
+const pkey = () => KEY + '.' + (profile?.id ?? 'local');
+const seed = () => SEED.map(s => ({ ...s, logo: '' }));
 
 function load() {
-  try { presets = JSON.parse(localStorage.getItem(KEY)); } catch { }
-  if (!Array.isArray(presets) || !presets.length) presets = SEED.map(s => ({ ...s, logo: '' }));
-  try { cur = Math.min(+localStorage.getItem(CKEY) || 0, presets.length - 1); } catch { }
+  try { profile = JSON.parse(localStorage.getItem(PKEY)); } catch { }
+  loadLocal();
   try { const v = localStorage.getItem(VKEY); if (v !== null) audio.volume = $('vol').value = +v; } catch { }
   try { wantWake = localStorage.getItem(WKEY) !== 'off'; } catch { }
 }
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(presets)); } catch { } };
+function loadLocal() {
+  presets = null;
+  try { presets = JSON.parse(localStorage.getItem(pkey())); } catch { }
+  if (!Array.isArray(presets) || !presets.length) presets = seed();
+  try { cur = Math.min(+localStorage.getItem(CKEY + '.' + (profile?.id ?? 'local')) || 0, presets.length - 1); } catch { cur = 0; }
+}
+
+/* ---------- shared presets (Cloudflare D1 via /api) ---------- */
+async function api(path, opts = {}) {
+  const r = await fetch('/api' + path, { ...opts, headers: { 'content-type': 'application/json' } });
+  if (!r.ok) throw new Error('api ' + r.status);
+  return r.json();
+}
+let pushT;
+function save() {
+  try { localStorage.setItem(pkey(), JSON.stringify(presets)); } catch { }
+  if (!profile) return;
+  clearTimeout(pushT);
+  pushT = setTimeout(() => api(`/people/${profile.id}/presets`, { method: 'PUT', body: JSON.stringify(presets) }).catch(() => { }), 600);
+}
+async function pull() {
+  if (!profile) return;
+  try {
+    const list = await api(`/people/${profile.id}/presets`);
+    if (list.length) { presets = list; try { localStorage.setItem(pkey(), JSON.stringify(presets)); } catch { } }
+    else save(); // new profile: give it the starting ten
+    cur = Math.min(cur, presets.length - 1);
+    render(); lookupAll(false);
+  } catch { /* offline or no server: carry on with the copy on this device */ }
+}
+function setProfile(p) {
+  profile = p;
+  try { localStorage.setItem(PKEY, JSON.stringify(p)); } catch { }
+  $('who').textContent = p.name;
+  if (playing) toggle();
+  loadLocal(); render(); pull();
+}
+async function openPick() {
+  $('pickmsg').textContent = 'Each person gets their own ten presets.';
+  $('people').innerHTML = '<li>Loading…</li>';
+  $('pick').showModal();
+  try {
+    const people = await api('/people');
+    $('people').innerHTML = people.map(p => `<li><button data-id="${p.id}" data-n="${esc(p.name)}" class="${profile?.id === p.id ? 'me' : ''}">${esc(p.name)}</button></li>`).join('');
+  } catch { $('people').innerHTML = ''; $('pickmsg').textContent = 'Can’t reach the server, so profiles aren’t available just now. Your presets on this device still work.'; }
+}
+$('people').addEventListener('click', e => {
+  const b = e.target.closest('[data-id]'); if (!b) return;
+  setProfile({ id: +b.dataset.id, name: b.dataset.n }); $('pick').close();
+});
+$('addp').onclick = async () => {
+  const name = $('newname').value.trim(); if (!name) return;
+  try { const p = await api('/people', { method: 'POST', body: JSON.stringify({ name }) }); $('newname').value = ''; setProfile(p); $('pick').close(); }
+  catch { $('pickmsg').textContent = 'Couldn’t add that name just now.'; }
+};
+$('who').onclick = openPick;
+$('pickclose').onclick = () => $('pick').close();
 
 /* ---------- Radio Browser lookup ---------- */
 async function rb(path) {
@@ -158,7 +217,7 @@ audio.addEventListener('playing', () => status('Live', true));
 audio.addEventListener('waiting', () => playing && status('Buffering…'));
 audio.addEventListener('error', () => playing && fail());
 function tune(i) {
-  cur = i; try { localStorage.setItem(CKEY, i); } catch { }
+  cur = i; try { localStorage.setItem(CKEY + '.' + (profile?.id ?? 'local'), i); } catch { }
   showNow();
   if (playing) start(); else status('Tap play to listen');
 }
@@ -287,7 +346,7 @@ $('save').onclick = () => {
 $('del').onclick = () => {
   if (editing < 0) return;
   presets.splice(editing, 1);
-  if (!presets.length) presets = SEED.map(s => ({ ...s, logo: '' }));
+  if (!presets.length) presets = seed();
   cur = Math.min(cur, presets.length - 1);
   save(); renderList(); testStop(); one.close();
 };
@@ -295,6 +354,8 @@ $('del').onclick = () => {
 /* ---------- go ---------- */
 load(); wakeUI(); render(); acquire();
 addEventListener('resize', () => render());
+if (profile) { $('who').textContent = profile.name; pull(); }
+else openPick(); // first open on this device: pick who you are
 lookupAll(false); // fills in any missing stream links and logos on first run
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
 }

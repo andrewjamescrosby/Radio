@@ -1,0 +1,17 @@
+name = "radio"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+# The web app (PWA) is served from ./public; /api/* goes to the worker first.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "radio"
+database_id = "REPLACE_WITH_ID_FROM_wrangler_d1_create"
+
+# radio.blyzard.com — needs blyzard.com to be a zone on this Cloudflare account.
+routes = [{ pattern = "radio.blyzard.com", custom_domain = true }]

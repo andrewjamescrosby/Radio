@@ -86,6 +86,9 @@ input[type=text],input[type=url],input[type=search]{width:100%;font:16px Geist,s
 #results img{width:36px;height:36px;object-fit:contain;border-radius:6px;background:var(--al)}
 #results small{color:var(--mut);display:block;font-size:12px}
 
+#people{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+#people button{width:100%;min-height:64px;border-radius:12px;background:#fff;font-size:18px;font-weight:500}
+#people button.me{background:var(--ink);color:var(--al)}
 /* portrait nudge */
 #rotate{display:none}
 @media (orientation:portrait) and (max-width:700px){
@@ -106,6 +109,7 @@ input[type=text],input[type=url],input[type=search]{width:100%;font:16px Geist,s
         <span id="waketxt">Screen on</span>
       </button>
       <button id="full" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      <button id="who" title="Switch profile">Profile</button>
       <button id="edit">Presets</button>
     </div>
   </header>
@@ -145,6 +149,16 @@ input[type=text],input[type=url],input[type=search]{width:100%;font:16px Geist,s
     <label for="fu">Stream link</label><input id="fu" type="url" placeholder="https://…">
     <label for="fl">Logo link (optional)</label><input id="fl" type="url" placeholder="https://…">
     <div class="row"><button class="btn pri" id="save">Save</button><button class="btn" id="test">Test</button><button class="btn" id="del" style="margin-left:auto">Remove</button></div>
+  </div>
+</dialog>
+
+<dialog id="pick">
+  <div class="dh"><h2>Who's listening?</h2><button class="btn" id="pickclose" style="background:#fff2;color:inherit">Close</button></div>
+  <div class="db">
+    <ul id="people"></ul>
+    <label for="newname">Add someone</label>
+    <div class="row" style="margin:0"><input id="newname" type="text" placeholder="Name" maxlength="40" style="flex:1"><button class="btn pri" id="addp">Add</button></div>
+    <p id="pickmsg" style="color:var(--mut);font-size:13px">Each person gets their own ten presets.</p>
   </div>
 </dialog>
 
