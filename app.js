@@ -12,6 +12,11 @@ const SEED = [
   { name: 'Heart', find: 'Heart UK', cc: 'GB', url: 'https://media-ssl.musicradio.com/HeartUK' },
   { name: 'Hits Radio', find: 'Hits Radio', cc: 'GB', url: '' },
   { name: 'Greatest Hits Radio', find: 'Greatest Hits Radio', cc: 'GB', url: '' },
+  { name: 'Fun Kids', find: 'Fun Kids', cc: 'GB', url: '' },
+  { name: 'Absolute 80s', find: 'Absolute 80s', cc: 'GB', url: '' },
+  { name: 'FIP', find: 'FIP', cc: 'FR', url: 'https://icecast.radiofrance.fr/fip-hifi.aac' },
+  { name: 'Classic FM', find: 'Classic FM', cc: 'GB', url: 'https://media-ssl.musicradio.com/ClassicFM' },
+  { name: 'Capital', find: 'Capital UK', cc: 'GB', url: 'https://media-ssl.musicradio.com/CapitalUK' },
 ];
 
 const MIRRORS = ['de1', 'de2', 'fi1', 'nl1'].map(m => `https://${m}.api.radio-browser.info`);
