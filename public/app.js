@@ -201,8 +201,8 @@ function stopStream() {
    How many seconds of audio to hold in hand before playing. More = rides out longer
    signal gaps (mid Wales), at the cost of a longer wait to start and being further behind live. */
 const BKEY = 'radio.buffer';
-let bufSecs = 30;
-try { bufSecs = +localStorage.getItem(BKEY) || 30; } catch { }
+let bufSecs = 10;
+try { const v = localStorage.getItem(BKEY); if (v !== null) bufSecs = +v; } catch { }
 let ownBuffer = false; // true when we feed the player ourselves (MediaSource), so we handle dropouts
 
 async function start(isRetry = false) {
@@ -218,8 +218,8 @@ async function start(isRetry = false) {
     if (isHls && window.Hls?.isSupported()) {
       // hls.js rather than the phone's built-in player, so the buffer size is ours to set
       hls = new Hls({
-        liveDurationInfinity: true, liveSyncDuration: bufSecs, liveMaxLatencyDuration: bufSecs + 90,
-        maxBufferLength: bufSecs + 30, maxMaxBufferLength: Math.max(180, bufSecs * 2), backBufferLength: 30,
+        liveDurationInfinity: true, ...(bufSecs > 10 ? { liveSyncDuration: bufSecs, liveMaxLatencyDuration: bufSecs + 90 } : {}),
+        maxBufferLength: Math.max(30, bufSecs + 30), maxMaxBufferLength: Math.max(180, bufSecs * 2), backBufferLength: 30,
         manifestLoadingMaxRetry: 6, levelLoadingMaxRetry: 6, fragLoadingMaxRetry: 10, fragLoadingRetryDelay: 1000,
       });
       hls.on(Hls.Events.ERROR, (_, d) => {
@@ -255,6 +255,7 @@ async function start(isRetry = false) {
 // Returns false if the station won't allow it (no CORS, odd format); the caller then
 // falls back to the phone's own player.
 async function feedStream(url, g) {
+  let dead = false; // set when we hand the station to the phone's player
   let first;
   try { first = await fetch(url, { cache: 'no-store' }); } catch { return false; }
   if (g !== gen) { try { first.body?.cancel(); } catch { } return true; }
@@ -272,45 +273,70 @@ async function feedStream(url, g) {
   let started = false;
   const ahead = () => { const b = audio.buffered; return b.length ? b.end(b.length - 1) - audio.currentTime : 0; };
   const pump = () => {
-    if (g !== gen || sb.updating || !queue.length) return;
+    if (g !== gen || dead || sb.updating || !queue.length) return;
     // keep memory in check: drop audio already played
     if (audio.currentTime > 60 && sb.buffered.length && sb.buffered.start(0) < audio.currentTime - 45) {
       try { sb.remove(0, audio.currentTime - 30); return; } catch { }
     }
     try { sb.appendBuffer(queue.shift()); } catch (e) { if (e.name === 'QuotaExceededError') { queue.length = 0; } }
   };
+  const begin = note => {
+    if (started || g !== gen) return;
+    started = true;
+    if (note) status(note);
+    audio.play().then(() => { if (g === gen) { tries = 0; media(); } })
+      .catch(e => { if (g === gen && e?.name === 'NotAllowedError') { playing = false; setIcon(); status('Tap play to listen'); } });
+  };
   sb.addEventListener('updateend', () => {
     pump();
-    if (g !== gen) return;
+    if (g !== gen || started) return;
     const a = ahead();
-    if (!started) {
-      status(`Buffering ${Math.floor(a)} of ${bufSecs}s…`);
-      if (a >= bufSecs) {
-        started = true;
-        audio.play().then(() => { if (g === gen) { tries = 0; media(); } })
-          .catch(e => { if (g === gen && e?.name === 'NotAllowedError') { playing = false; setIcon(); status('Tap play to listen'); } });
-      }
-    }
+    status(`Buffering ${Math.floor(a)} of ${bufSecs}s…`);
+    if (a >= Math.max(bufSecs, 0.5)) begin();
   });
+  // Never sit in silence: if the buffer stops filling, play what we have;
+  // if nothing arrives at all, hand the station to the phone's own player.
+  const t0 = Date.now();
+  let lastA = 0, lastGrow = Date.now();
+  const watch = setInterval(() => {
+    if (g !== gen || started) { clearInterval(watch); return; }
+    const a = ahead(), waited = (Date.now() - t0) / 1000;
+    if (a > lastA + 0.2) { lastA = a; lastGrow = Date.now(); }
+    const still = (Date.now() - lastGrow) / 1000;
+    if (a < 0.5 && waited > 8) {
+      clearInterval(watch); ownBuffer = false; dead = true;
+      try { first.body?.cancel(); } catch { }
+      audio.src = url;
+      audio.play().then(() => { if (g === gen) { tries = 0; media(); } }).catch(() => g === gen && trouble(g));
+      return;
+    }
+    if (a >= 0.5 && (still > 6 || waited > bufSecs + 20)) { clearInterval(watch); begin(`Playing with ${Math.floor(a)}s buffered`); }
+  }, 1000);
   // download loop: read until the connection dies, then reconnect, for as long as this station is on
   (async () => {
     let res = first, fails = 0;
-    while (g === gen) {
+    while (g === gen && !dead) {
+      let rd;
       try {
-        const rd = res.body.getReader();
+        rd = res.body.getReader();
         for (;;) {
-          const { done, value } = await rd.read();
-          if (g !== gen) { try { rd.cancel(); } catch { } return; }
+          // a connection that stays open but sends nothing for 10s counts as dropped
+          let idle;
+          const { done, value } = await Promise.race([
+            rd.read(),
+            new Promise((_, rej) => { idle = setTimeout(() => rej(new Error('idle')), 10000); }),
+          ]).finally(() => clearTimeout(idle));
+          if (g !== gen || dead) { try { rd.cancel(); } catch { } return; }
           if (done) break;
           fails = 0; queue.push(value); pump();
         }
-      } catch { }
-      if (g !== gen) return;
+      } catch { try { rd?.cancel(); } catch { } }
+      if (g !== gen || dead) return;
       // signal gone: keep playing from the cushion and try to reconnect
       if (started && ahead() > 1) status(`Signal lost — ${Math.floor(ahead())}s in hand`);
       for (;;) {
         await new Promise(r => setTimeout(r, Math.min(1000 + fails * 1000, 5000)));
-        if (g !== gen) return;
+        if (g !== gen || dead) return;
         try { res = await fetch(url, { cache: 'no-store' }); if (res.ok && res.body) { if (started) status(`Live · ${bufSecs}s buffer`, true); break; } } catch { }
         fails++;
         if (started && ahead() > 1) status(`Signal lost — ${Math.floor(ahead())}s in hand`);
@@ -503,12 +529,17 @@ $('del').onclick = () => {
   save(); renderList(); testStop(); one.close();
 };
 
-$('buf').value = String(bufSecs);
-$('buf').onchange = e => {
-  bufSecs = +e.target.value;
-  try { localStorage.setItem(BKEY, bufSecs); } catch { }
-  $('edmsg').textContent = `Buffer set to ${bufSecs} seconds. It applies from the next station you tune.`;
-};
+const BUFS = [0, 10, 30, 60, 120];
+const bufLabel = v => v === 0 ? 'No buffer' : v < 60 ? `Buffer ${v}s` : `Buffer ${v / 60} min`;
+function setBuf(v) {
+  bufSecs = v;
+  try { localStorage.setItem(BKEY, v); } catch { }
+  $('buf').value = String(v); $('bufbtn').textContent = bufLabel(v);
+  if (playing) start(); // apply straight away
+}
+$('buf').value = String(bufSecs); $('bufbtn').textContent = bufLabel(bufSecs);
+$('buf').onchange = e => setBuf(+e.target.value);
+$('bufbtn').onclick = () => setBuf(BUFS[(BUFS.indexOf(bufSecs) + 1) % BUFS.length]);
 
 /* ---------- voice: tap the mic, say a station ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
