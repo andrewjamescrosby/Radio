@@ -139,6 +139,14 @@ input[type=text],input[type=url],input[type=search]{width:100%;font:16px Geist,s
   <div class="db">
     <ul id="list"></ul>
     <div class="row"><button class="btn pri" id="add">Add a station</button><button class="btn" id="relook">Refresh all links and logos</button></div>
+    <label for="buf">Buffer: how much audio to hold before playing</label>
+    <select id="buf" style="width:100%;font:16px Geist,system-ui;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surf);color:var(--ink)">
+      <option value="10">10 seconds: quickest start</option>
+      <option value="30">30 seconds: everyday</option>
+      <option value="60">1 minute: patchy signal</option>
+      <option value="120">2 minutes: mid Wales</option>
+    </select>
+    <p style="color:var(--mut);font-size:13px;margin:4px 0 0">More buffer rides out longer signal gaps, but takes longer to start and puts you further behind live.</p>
     <p id="edmsg" style="color:var(--mut);font-size:13px">Drag ≡ to reorder. Up to 10 presets.</p>
   </div>
 </dialog>

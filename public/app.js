@@ -197,21 +197,49 @@ function stopStream() {
   if (hls) { hls.destroy(); hls = null; }
   audio.pause(); audio.removeAttribute('src'); audio.load();
 }
+/* ---------- buffering ----------
+   How many seconds of audio to hold in hand before playing. More = rides out longer
+   signal gaps (mid Wales), at the cost of a longer wait to start and being further behind live. */
+const BKEY = 'radio.buffer';
+let bufSecs = 30;
+try { bufSecs = +localStorage.getItem(BKEY) || 30; } catch { }
+let ownBuffer = false; // true when we feed the player ourselves (MediaSource), so we handle dropouts
+
 async function start(isRetry = false) {
   const s = presets[cur];
   if (!s?.url) { status('No stream link yet — open Presets to set one'); return; }
   if (!isRetry) tries = 0;
   stopStream();
   const g = gen;
-  playing = true; setIcon();
+  playing = true; setIcon(); ownBuffer = false;
   status(isRetry ? 'Reconnecting…' : 'Tuning…');
   const isHls = /\.m3u8(\?|$)/i.test(s.url);
   try {
-    if (isHls && !audio.canPlayType('application/vnd.apple.mpegurl') && window.Hls?.isSupported()) {
-      hls = new Hls({ liveDurationInfinity: true, manifestLoadingMaxRetry: 4, levelLoadingMaxRetry: 4, fragLoadingMaxRetry: 6 });
-      hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal && g === gen) trouble(g); });
+    if (isHls && window.Hls?.isSupported()) {
+      // hls.js rather than the phone's built-in player, so the buffer size is ours to set
+      hls = new Hls({
+        liveDurationInfinity: true, liveSyncDuration: bufSecs, liveMaxLatencyDuration: bufSecs + 90,
+        maxBufferLength: bufSecs + 30, maxMaxBufferLength: Math.max(180, bufSecs * 2), backBufferLength: 30,
+        manifestLoadingMaxRetry: 6, levelLoadingMaxRetry: 6, fragLoadingMaxRetry: 10, fragLoadingRetryDelay: 1000,
+      });
+      hls.on(Hls.Events.ERROR, (_, d) => {
+        if (!d.fatal || g !== gen) return;
+        if (d.type === Hls.ErrorTypes.NETWORK_ERROR) { status('Signal lost — playing from buffer'); hls.startLoad(); setTimeout(() => g === gen && audio.readyState < 2 && trouble(g), 30000); }
+        else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+        else trouble(g);
+      });
+      ownBuffer = true;
       hls.loadSource(s.url); hls.attachMedia(audio);
-    } else audio.src = s.url;
+    } else if (isHls) {
+      audio.src = s.url;
+    } else if (window.MediaSource && await feedStream(s.url, g)) {
+      if (g !== gen) return;
+      ownBuffer = true;
+      return; // feedStream starts playback once the buffer is full
+    } else {
+      if (g !== gen) return;
+      audio.src = s.url;
+    }
     await audio.play();
     if (g !== gen) return;
     tries = 0; media();
@@ -221,6 +249,78 @@ async function start(isRetry = false) {
     trouble(g);
   }
 }
+
+// Plain MP3/AAC streams: download them ourselves into a MediaSource so we can hold a
+// cushion of audio, and keep reconnecting underneath it when the signal drops.
+// Returns false if the station won't allow it (no CORS, odd format); the caller then
+// falls back to the phone's own player.
+async function feedStream(url, g) {
+  let first;
+  try { first = await fetch(url, { cache: 'no-store' }); } catch { return false; }
+  if (g !== gen) { try { first.body?.cancel(); } catch { } return true; }
+  const ct = (first.headers.get('content-type') || '').toLowerCase();
+  const mime = /aac/.test(ct) ? 'audio/aac' : /mpeg|mp3/.test(ct) ? 'audio/mpeg' : null;
+  if (!first.ok || !first.body || !mime || !MediaSource.isTypeSupported(mime)) { try { first.body?.cancel(); } catch { } return false; }
+
+  const ms = new MediaSource();
+  audio.src = URL.createObjectURL(ms);
+  await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+  if (g !== gen) { try { first.body.cancel(); } catch { } return true; }
+  const sb = ms.addSourceBuffer(mime);
+  sb.mode = 'sequence'; // a reconnect just carries on from where the audio got to
+  const queue = [];
+  let started = false;
+  const ahead = () => { const b = audio.buffered; return b.length ? b.end(b.length - 1) - audio.currentTime : 0; };
+  const pump = () => {
+    if (g !== gen || sb.updating || !queue.length) return;
+    // keep memory in check: drop audio already played
+    if (audio.currentTime > 60 && sb.buffered.length && sb.buffered.start(0) < audio.currentTime - 45) {
+      try { sb.remove(0, audio.currentTime - 30); return; } catch { }
+    }
+    try { sb.appendBuffer(queue.shift()); } catch (e) { if (e.name === 'QuotaExceededError') { queue.length = 0; } }
+  };
+  sb.addEventListener('updateend', () => {
+    pump();
+    if (g !== gen) return;
+    const a = ahead();
+    if (!started) {
+      status(`Buffering ${Math.floor(a)} of ${bufSecs}s…`);
+      if (a >= bufSecs) {
+        started = true;
+        audio.play().then(() => { if (g === gen) { tries = 0; media(); } })
+          .catch(e => { if (g === gen && e?.name === 'NotAllowedError') { playing = false; setIcon(); status('Tap play to listen'); } });
+      }
+    }
+  });
+  // download loop: read until the connection dies, then reconnect, for as long as this station is on
+  (async () => {
+    let res = first, fails = 0;
+    while (g === gen) {
+      try {
+        const rd = res.body.getReader();
+        for (;;) {
+          const { done, value } = await rd.read();
+          if (g !== gen) { try { rd.cancel(); } catch { } return; }
+          if (done) break;
+          fails = 0; queue.push(value); pump();
+        }
+      } catch { }
+      if (g !== gen) return;
+      // signal gone: keep playing from the cushion and try to reconnect
+      if (started && ahead() > 1) status(`Signal lost — ${Math.floor(ahead())}s in hand`);
+      for (;;) {
+        await new Promise(r => setTimeout(r, Math.min(1000 + fails * 1000, 5000)));
+        if (g !== gen) return;
+        try { res = await fetch(url, { cache: 'no-store' }); if (res.ok && res.body) { if (started) status(`Live · ${bufSecs}s buffer`, true); break; } } catch { }
+        fails++;
+        if (started && ahead() > 1) status(`Signal lost — ${Math.floor(ahead())}s in hand`);
+        if (fails > 60) { trouble(g); return; } // about five minutes with nothing: give up the normal way
+      }
+    }
+  })();
+  return true;
+}
+
 // A stream dropped or wouldn't start: retry quietly, then look up a fresh link, then give up.
 async function trouble(g) {
   if (g !== gen || !playing) return;
@@ -240,17 +340,17 @@ async function trouble(g) {
   playing = false; setIcon();
   status(`Can’t reach ${presets[cur]?.name || 'this station'} just now`);
 }
-audio.addEventListener('playing', () => { tries = 0; status('Live', true); });
+audio.addEventListener('playing', () => { tries = 0; status(bufSecs > 10 && ownBuffer ? `Live · ${bufSecs}s buffer` : 'Live', true); });
 audio.addEventListener('waiting', () => playing && status('Buffering…'));
 // only a real error on the stream we're actually playing counts
-audio.addEventListener('error', () => { if (playing && audio.getAttribute('src') !== null) trouble(gen); });
+audio.addEventListener('error', () => { if (playing && !ownBuffer && audio.getAttribute('src') !== null) trouble(gen); });
 audio.addEventListener('ended', () => { if (playing) trouble(gen); }); // live streams shouldn't end
 // stalled for 15s with no data: reconnect
 let stallT;
-audio.addEventListener('stalled', () => { clearTimeout(stallT); const g = gen; stallT = setTimeout(() => { if (g === gen && playing && audio.readyState < 3) trouble(g); }, 15000); });
+audio.addEventListener('stalled', () => { clearTimeout(stallT); const g = gen; stallT = setTimeout(() => { if (g === gen && playing && !ownBuffer && audio.readyState < 3) trouble(g); }, 15000); });
 audio.addEventListener('timeupdate', () => clearTimeout(stallT));
 // phone back online after a dead spot: pick up again
-addEventListener('online', () => { if (playing) start(true); });
+addEventListener('online', () => { if (playing && !ownBuffer) start(true); });
 function tune(i) {
   cur = i; try { localStorage.setItem(CKEY + '.' + (profile?.id ?? 'local'), i); } catch { }
   showNow();
@@ -401,6 +501,13 @@ $('del').onclick = () => {
   if (!presets.length) presets = seed();
   cur = Math.min(cur, presets.length - 1);
   save(); renderList(); testStop(); one.close();
+};
+
+$('buf').value = String(bufSecs);
+$('buf').onchange = e => {
+  bufSecs = +e.target.value;
+  try { localStorage.setItem(BKEY, bufSecs); } catch { }
+  $('edmsg').textContent = `Buffer set to ${bufSecs} seconds. It applies from the next station you tune.`;
 };
 
 /* ---------- voice: tap the mic, say a station ---------- */
