@@ -351,6 +351,52 @@ $('del').onclick = () => {
   save(); renderList(); testStop(); one.close();
 };
 
+/* ---------- voice: tap the mic, say a station ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const WORDS = { one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9', ten: '10', eighties: '80s', 'eighty': '80' };
+const norm = t => String(t).toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
+  .split(/\s+/).filter(Boolean).map(w => WORDS[w] || w).join(' ')
+  .replace(/^(play|put on|tune to|switch to|go to|listen to)\s+/, '').replace(/\s+(please|radio app)$/, '').trim();
+function matchStation(said) {
+  const s = norm(said);
+  if (!s) return -1;
+  const num = s.match(/^(?:preset|number|station)\s+(\d+)$/);
+  if (num) return +num[1] - 1;
+  let best = -1, score = 0;
+  presets.forEach((p, i) => {
+    const n = norm(p.name), m = n.replace(/^bbc /, '');
+    let sc = 0;
+    if (s === n || s === m) sc = 100;
+    else if (s.includes(m) || m.includes(s)) sc = 60 + Math.min(m.length, s.length);
+    else { const a = new Set(s.split(' ')); sc = m.split(' ').filter(w => a.has(w)).length * 10; }
+    if (sc > score) { score = sc; best = i; }
+  });
+  return score >= 10 ? best : -1;
+}
+if (!SR) $('mic').style.display = 'none';
+else {
+  const rec = new SR();
+  rec.lang = 'en-GB'; rec.interimResults = false; rec.maxAlternatives = 3;
+  let on = false;
+  rec.onstart = () => { on = true; $('mic').classList.add('on'); status('Listening…'); };
+  rec.onend = () => { on = false; $('mic').classList.remove('on'); };
+  rec.onerror = () => status('Didn’t catch that');
+  rec.onresult = e => {
+    const alts = [...e.results[0]].map(a => a.transcript);
+    const said = norm(alts[0]);
+    if (/^(stop|pause|off)$/.test(said)) { if (playing) toggle(); return; }
+    if (/^(play|start|on|resume)$/.test(said)) { if (!playing) start(); return; }
+    if (/^(next|skip)/.test(said)) { if (cur < presets.length - 1) { goTo(cur + 1); tune(cur + 1); } return; }
+    if (/^(previous|back)/.test(said)) { if (cur > 0) { goTo(cur - 1); tune(cur - 1); } return; }
+    for (const a of alts) {
+      const i = matchStation(a);
+      if (i >= 0 && i < presets.length) { goTo(i); cur = i; showNow(); start(); return; }
+    }
+    status(`No preset called “${alts[0]}”`);
+  };
+  $('mic').onclick = () => { try { on ? rec.stop() : rec.start(); } catch { } };
+}
+
 /* ---------- go ---------- */
 load(); wakeUI(); render(); acquire();
 addEventListener('resize', () => render());

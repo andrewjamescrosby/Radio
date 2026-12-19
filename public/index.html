@@ -59,6 +59,9 @@ header{display:flex;align-items:center;gap:16px}
 footer{display:flex;align-items:center;gap:14px}
 #play{width:64px;height:64px;border-radius:50%;background:var(--or);color:#fff;display:grid;place-items:center;flex:none}
 #play svg{width:28px;height:28px}
+#mic{width:54px;height:54px;border-radius:50%;background:#fff;display:grid;place-items:center;flex:none;box-shadow:0 1px 0 #0002}
+#mic svg{width:24px;height:24px}
+#mic.on{background:var(--ink);color:var(--or)}
 #vol{flex:1;accent-color:var(--or);height:44px}
 #hint{color:var(--mut);font-size:13px}
 
@@ -124,6 +127,7 @@ input[type=text],input[type=url],input[type=search]{width:100%;font:16px Geist,s
 
   <footer>
     <button id="play" aria-label="Play"><svg id="pi" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg></button>
+    <button id="mic" aria-label="Say a station"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
     <input id="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
     <span id="hint">Live streams only</span>
   </footer>
