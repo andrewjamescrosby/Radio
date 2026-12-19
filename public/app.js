@@ -140,21 +140,15 @@ function pickBest(list, want) {
   });
   return best; // no proper match: null, so the app shows initials rather than a wrong logo
 }
-const LOOKV = 'radio.lookup2.';
+const LOOKV = 'radio.lookup3.';
 async function lookupAll(force) {
   let changed = false;
-  // stations matched by the old, cruder picker get looked up again once
+  // after a matching or logo fix, every device does one full refresh of links and logos
   let redo = false;
   try { redo = !localStorage.getItem(LOOKV + (profile?.id ?? 'local')); } catch { }
+  if (redo) force = true;
   for (const s of presets) {
-    if (!s.find || (!force && !redo && s.url && s.logo)) continue;
-    if (redo && !force) {
-      try {
-        const best = pickBest(await search(s.find, s.cc), s.find);
-        if (best?.url_resolved && best.url_resolved !== s.url) { s.url = best.url_resolved; s.logo = best.favicon || ''; delete s.tile; changed = true; }
-      } catch { }
-      continue;
-    }
+    if (!s.find || (!force && s.url && s.logo)) continue;
     try {
       const best = pickBest(await search(s.find, s.cc), s.find);
       if (best) {
