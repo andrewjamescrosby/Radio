@@ -119,7 +119,7 @@ async function search(q, cc) {
 // otherwise prefer names with every word asked for and the fewest extra words, and never
 // a spin-off (junior, 80s, xmas…) unless asked for. Ties go to most votes.
 const SPINOFF = /\b(junior|kids?|extra|xtra|plus|chill|dance|xmas|christmas|unwind|relax|party|throwback|classic|gold|country|hits?|70s|80s|90s|00s|2000s|lite|soft|rock|indie|jazz|news|talk|sport|\d)\b/;
-const words = t => t.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
+const words = t => t.toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean); // 80's → 80s
 // words that don't have to appear in a match ('Heart UK' may be listed as plain 'Heart')
 const OPTIONAL = new Set(['uk', 'fm', 'the', 'bbc']);
 const FILLER = new Set(['radio', 'uk', 'fm', 'the', 'bbc', 'national', 'england', 'london', 'live', 'stream', 'aac', 'mp3', 'hd', 'hq']);
@@ -140,7 +140,20 @@ function pickBest(list, want) {
   });
   return best; // no proper match: null, so the app shows initials rather than a wrong logo
 }
-const LOOKV = 'radio.lookup3.';
+// The open directory is patchy for UK stations (missing logos, unofficial relays), so the
+// starting stations have known-good logos (each station's own site icon) and, where the
+// directory's link is unofficial, the official stream. These win over the directory.
+const icon = d => `https://www.google.com/s2/favicons?domain=${d}&sz=256`;
+const KNOWN = {
+  'heart uk': { logo: icon('heart.co.uk') },
+  'hits radio': { logo: icon('hitsradio.co.uk') },
+  'absolute 80s': { logo: icon('absoluteradio.co.uk') },
+  'classic fm': { logo: icon('classicfm.com') },
+  'fip': { logo: icon('radiofrance.fr') },
+  'capital uk': { url: 'https://media-ssl.musicradio.com/CapitalUK', logo: icon('capitalfm.com') },
+  'fun kids': { logo: icon('funkidslive.com') },
+};
+const LOOKV = 'radio.lookup4.';
 async function lookupAll(force) {
   let changed = false;
   // after a matching or logo fix, every device does one full refresh of links and logos
@@ -149,15 +162,13 @@ async function lookupAll(force) {
   if (redo) force = true;
   for (const s of presets) {
     if (!s.find || (!force && s.url && s.logo)) continue;
-    try {
-      const best = pickBest(await search(s.find, s.cc), s.find);
-      if (best) {
-        if (best.url_resolved && (force || !s.url)) s.url = best.url_resolved;
-        const lg = best.favicon || (force ? '' : s.logo);
-        if (lg !== s.logo) { s.logo = lg; delete s.tile; } // new logo: measure its tile again
-        changed = true;
-      } else if (force && s.logo) { s.logo = ''; delete s.tile; changed = true; } // no proper match: initials beat a wrong logo
-    } catch { }
+    const known = KNOWN[s.find.toLowerCase()] || {};
+    let best = null;
+    try { best = pickBest(await search(s.find, s.cc), s.find); } catch { }
+    const url = known.url || best?.url_resolved || '';
+    const lg = known.logo || best?.favicon || (force ? '' : s.logo); // no proper match: initials beat a wrong logo
+    if (url && (force || !s.url) && url !== s.url) { s.url = url; changed = true; }
+    if (lg !== s.logo) { s.logo = lg; delete s.tile; changed = true; } // new logo: measure its tile again
   }
   if (redo) try { localStorage.setItem(LOOKV + (profile?.id ?? 'local'), '1'); } catch { }
   if (changed) { save(); render(); }
