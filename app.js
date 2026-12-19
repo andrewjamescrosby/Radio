@@ -1,0 +1,295 @@
+{
+const $ = id => document.getElementById(id);
+const KEY = 'radio.presets.v1', VKEY = 'radio.vol', CKEY = 'radio.current', WKEY = 'radio.wake';
+const MAX = 10;
+
+// Starting presets. "find" is what we ask Radio Browser for; "url" is a fallback if the lookup fails.
+const SEED = [
+  { name: 'BBC Radio 2', find: 'BBC Radio 2', cc: 'GB',
+    url: 'https://as-hls-ww-live.akamaized.net/pool_74208725/live/ww/bbc_radio_two/bbc_radio_two.isml/bbc_radio_two-audio%3d96000.norewind.m3u8' },
+  { name: 'BBC Radio 4', find: 'BBC Radio 4', cc: 'GB',
+    url: 'https://as-hls-ww-live.akamaized.net/pool_55057080/live/ww/bbc_radio_fourfm/bbc_radio_fourfm.isml/bbc_radio_fourfm-audio%3d96000.norewind.m3u8' },
+  { name: 'Heart', find: 'Heart UK', cc: 'GB', url: 'https://media-ssl.musicradio.com/HeartUK' },
+  { name: 'Hits Radio', find: 'Hits Radio', cc: 'GB', url: '' },
+  { name: 'Greatest Hits Radio', find: 'Greatest Hits Radio', cc: 'GB', url: '' },
+];
+
+const MIRRORS = ['de1', 'de2', 'fi1', 'nl1'].map(m => `https://${m}.api.radio-browser.info`);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const initials = n => esc((n || '?').replace(/^BBC\s+/i, '').split(/\s+/).map(w => w[0]).join('').slice(0, 3).toUpperCase());
+const logoHTML = s => s.logo ? `<img src="${esc(s.logo)}" alt="" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('b'),{textContent:'${initials(s.name)}'}))">` : `<b>${initials(s.name)}</b>`;
+
+let presets, cur = 0, playing = false, hls = null, wantWake = true, lock = null;
+const audio = new Audio();
+audio.preload = 'none';
+
+function load() {
+  try { presets = JSON.parse(localStorage.getItem(KEY)); } catch { }
+  if (!Array.isArray(presets) || !presets.length) presets = SEED.map(s => ({ ...s, logo: '' }));
+  try { cur = Math.min(+localStorage.getItem(CKEY) || 0, presets.length - 1); } catch { }
+  try { const v = localStorage.getItem(VKEY); if (v !== null) audio.volume = $('vol').value = +v; } catch { }
+  try { wantWake = localStorage.getItem(WKEY) !== 'off'; } catch { }
+}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(presets)); } catch { } };
+
+/* ---------- Radio Browser lookup ---------- */
+async function rb(path) {
+  for (const m of MIRRORS) {
+    try {
+      const r = await fetch(m + path, { headers: { 'Accept': 'application/json' } });
+      if (r.ok) return await r.json();
+    } catch { }
+  }
+  throw new Error('Station directory unreachable');
+}
+async function search(q, cc) {
+  const p = new URLSearchParams({ name: q, order: 'votes', reverse: 'true', limit: '20', hidebroken: 'true' });
+  if (cc) p.set('countrycode', cc);
+  return rb('/json/stations/search?' + p);
+}
+function pickBest(list, want) {
+  const w = want.toLowerCase();
+  return list.find(s => s.name.trim().toLowerCase() === w) || list[0];
+}
+async function lookupAll(force) {
+  let changed = false;
+  for (const s of presets) {
+    if (!s.find || (!force && s.url && s.logo)) continue;
+    try {
+      const best = pickBest(await search(s.find, s.cc), s.find);
+      if (best) {
+        if (best.url_resolved && (force || !s.url)) s.url = best.url_resolved;
+        if (best.favicon) s.logo = best.favicon;
+        changed = true;
+      }
+    } catch { }
+  }
+  if (changed) { save(); render(); }
+  return changed;
+}
+
+/* ---------- dial ---------- */
+const strip = $('strip');
+function render() {
+  strip.innerHTML = '<div class="pad"></div>' + presets.map((s, i) =>
+    `<button class="st${i === cur ? ' cur' : ''}" data-i="${i}"><span class="no">${i + 1}</span><span class="lg">${logoHTML(s)}</span><span class="nm">${esc(s.name)}</span></button>`
+  ).join('') + '<div class="pad"></div>';
+  // pads let first/last station reach the needle
+  const w = strip.querySelector('.st')?.offsetWidth || 0;
+  strip.querySelectorAll('.pad').forEach(p => p.style.flex = `0 0 calc(50% - ${w / 2}px)`);
+  showNow();
+  requestAnimationFrame(() => goTo(cur, 'auto'));
+}
+function goTo(i, behavior = 'smooth') {
+  const el = strip.querySelector(`.st[data-i="${i}"]`);
+  if (el) strip.scrollTo({ left: el.offsetLeft - (strip.clientWidth - el.offsetWidth) / 2, behavior });
+}
+function centred() {
+  const mid = strip.scrollLeft + strip.clientWidth / 2;
+  let best = 0, d = Infinity;
+  strip.querySelectorAll('.st').forEach(el => {
+    const dd = Math.abs(el.offsetLeft + el.offsetWidth / 2 - mid);
+    if (dd < d) { d = dd; best = +el.dataset.i; }
+  });
+  return best;
+}
+let st;
+strip.addEventListener('scroll', () => {
+  const i = centred();
+  strip.querySelectorAll('.st').forEach(el => el.classList.toggle('cur', +el.dataset.i === i));
+  clearTimeout(st);
+  st = setTimeout(() => { if (i !== cur) tune(i); }, 350); // settle on a station, then tune
+}, { passive: true });
+strip.addEventListener('click', e => {
+  const b = e.target.closest('.st'); if (!b) return;
+  const i = +b.dataset.i;
+  if (i === cur) toggle(); else { goTo(i); tune(i); }
+});
+$('prev').onclick = () => { if (cur > 0) { goTo(cur - 1); } };
+$('next').onclick = () => { if (cur < presets.length - 1) { goTo(cur + 1); } };
+addEventListener('keydown', e => {
+  if (document.querySelector('dialog[open]')) return;
+  if (e.key === 'ArrowLeft') $('prev').click();
+  if (e.key === 'ArrowRight') $('next').click();
+  if (e.key === ' ') { e.preventDefault(); toggle(); }
+});
+
+/* ---------- playback ---------- */
+function showNow() {
+  const s = presets[cur] || {};
+  $('title').textContent = s.name || 'Radio';
+  $('logo').innerHTML = logoHTML(s);
+}
+function status(t, live) { $('stxt').textContent = t; $('live').classList.toggle('on', !!live); }
+function setIcon() {
+  $('pi').innerHTML = playing ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>' : '<path d="M7 4l13 8-13 8z"/>';
+  $('play').setAttribute('aria-label', playing ? 'Stop' : 'Play');
+}
+function stopStream() {
+  if (hls) { hls.destroy(); hls = null; }
+  audio.pause(); audio.removeAttribute('src'); audio.load();
+}
+async function start() {
+  const s = presets[cur];
+  if (!s?.url) { status('No stream link yet — open Presets to set one'); return; }
+  stopStream();
+  status('Tuning…');
+  const isHls = /\.m3u8(\?|$)/i.test(s.url);
+  try {
+    if (isHls && !audio.canPlayType('application/vnd.apple.mpegurl') && window.Hls?.isSupported()) {
+      hls = new Hls({ liveDurationInfinity: true });
+      hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) fail(); });
+      hls.loadSource(s.url); hls.attachMedia(audio);
+    } else audio.src = s.url;
+    await audio.play();
+    playing = true; setIcon(); media();
+  } catch (e) { fail(); }
+}
+function fail() {
+  playing = false; setIcon();
+  status('Couldn’t reach this stream — try Refresh links in Presets');
+}
+audio.addEventListener('playing', () => status('Live', true));
+audio.addEventListener('waiting', () => playing && status('Buffering…'));
+audio.addEventListener('error', () => playing && fail());
+function tune(i) {
+  cur = i; try { localStorage.setItem(CKEY, i); } catch { }
+  showNow();
+  if (playing) start(); else status('Tap play to listen');
+}
+function toggle() {
+  if (playing) { playing = false; stopStream(); setIcon(); status('Stopped'); }
+  else start();
+}
+$('play').onclick = toggle;
+$('vol').oninput = e => { audio.volume = +e.target.value; try { localStorage.setItem(VKEY, e.target.value); } catch { } };
+
+// lock-screen / headset controls
+function media() {
+  if (!('mediaSession' in navigator)) return;
+  const s = presets[cur];
+  navigator.mediaSession.metadata = new MediaMetadata({ title: s.name, artist: 'Live radio', artwork: s.logo ? [{ src: s.logo, sizes: '512x512' }] : [{ src: 'icon-512.png', sizes: '512x512', type: 'image/png' }] });
+  navigator.mediaSession.setActionHandler('play', () => !playing && start());
+  navigator.mediaSession.setActionHandler('pause', () => playing && toggle());
+  navigator.mediaSession.setActionHandler('stop', () => playing && toggle());
+  navigator.mediaSession.setActionHandler('previoustrack', () => { if (cur > 0) { goTo(cur - 1); tune(cur - 1); } });
+  navigator.mediaSession.setActionHandler('nexttrack', () => { if (cur < presets.length - 1) { goTo(cur + 1); tune(cur + 1); } });
+}
+
+/* ---------- keep the screen on ---------- */
+async function acquire() {
+  if (!wantWake || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+  try { lock = await navigator.wakeLock.request('screen'); lock.addEventListener('release', () => { lock = null; }); } catch { }
+}
+function wakeUI() {
+  $('wake').classList.toggle('on', wantWake);
+  $('wake').setAttribute('aria-pressed', wantWake);
+  $('waketxt').textContent = !('wakeLock' in navigator) ? 'Not supported' : wantWake ? 'Screen on' : 'Screen may sleep';
+}
+$('wake').onclick = async () => {
+  wantWake = !wantWake;
+  try { localStorage.setItem(WKEY, wantWake ? 'on' : 'off'); } catch { }
+  if (wantWake) await acquire(); else if (lock) { await lock.release(); lock = null; }
+  wakeUI();
+};
+// Android drops the lock whenever the app is hidden; take it back on return
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !lock) acquire(); });
+// some browsers want a tap before granting it
+addEventListener('pointerdown', () => { if (wantWake && !lock) acquire(); }, { once: false, passive: true });
+
+$('full').onclick = async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else { await document.documentElement.requestFullscreen(); try { await screen.orientation.lock('landscape'); } catch { } }
+  } catch { }
+};
+
+/* ---------- preset editor ---------- */
+const ed = $('ed'), one = $('one');
+let editing = -1;
+function renderList() {
+  $('list').innerHTML = presets.map((s, i) =>
+    `<li data-i="${i}"><span class="grip" aria-label="Drag to reorder">≡</span><span class="lg">${logoHTML(s)}</span><span class="t">${i + 1}. ${esc(s.name)}<small>${esc(s.url || 'no stream link')}</small></span><button data-edit="${i}">Edit</button></li>`
+  ).join('');
+  $('add').disabled = presets.length >= MAX;
+  $('add').style.opacity = presets.length >= MAX ? .4 : 1;
+}
+$('edit').onclick = () => { renderList(); ed.showModal(); };
+$('edclose').onclick = () => { ed.close(); render(); };
+if (window.Sortable) Sortable.create($('list'), {
+  handle: '.grip', animation: 150,
+  onEnd: () => {
+    const curObj = presets[cur];
+    presets = [...$('list').children].map(li => presets[+li.dataset.i]);
+    cur = Math.max(0, presets.indexOf(curObj));
+    save(); renderList();
+  }
+});
+$('list').addEventListener('click', e => { const b = e.target.closest('[data-edit]'); if (b) openOne(+b.dataset.edit); });
+$('add').onclick = () => presets.length < MAX && openOne(-1);
+$('relook').onclick = async () => {
+  $('edmsg').textContent = 'Checking the station directory…';
+  const ok = await lookupAll(true);
+  renderList();
+  $('edmsg').textContent = ok ? 'Links and logos refreshed.' : 'Couldn’t reach the station directory just now.';
+};
+
+function openOne(i) {
+  editing = i;
+  const s = presets[i] || { name: '', url: '', logo: '' };
+  $('onet').textContent = i < 0 ? 'Add a station' : 'Edit ' + s.name;
+  $('fn').value = s.name; $('fu').value = s.url; $('fl').value = s.logo || '';
+  $('q').value = s.find || s.name || ''; $('results').innerHTML = '';
+  $('del').style.display = i < 0 ? 'none' : '';
+  one.showModal();
+}
+$('oneclose').onclick = () => { testStop(); one.close(); };
+let found = [];
+async function doSearch() {
+  const q = $('q').value.trim(); if (!q) return;
+  $('results').innerHTML = '<li>Searching…</li>';
+  try {
+    found = await search(q);
+    $('results').innerHTML = found.length ? found.map((s, k) =>
+      `<li data-k="${k}"><img src="${esc(s.favicon || 'icon-192.png')}" alt="" referrerpolicy="no-referrer" onerror="this.src='icon-192.png'"><span>${esc(s.name.trim())}<small>${esc([s.country, s.codec, s.bitrate ? s.bitrate + ' kbps' : ''].filter(Boolean).join(' · '))}</small></span></li>`
+    ).join('') : '<li>Nothing found — try fewer words.</li>';
+  } catch { $('results').innerHTML = '<li>Couldn’t reach the station directory.</li>'; }
+}
+$('go').onclick = doSearch;
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doSearch(); } });
+$('results').addEventListener('click', e => {
+  const li = e.target.closest('[data-k]'); if (!li) return;
+  const s = found[+li.dataset.k];
+  $('fn').value = s.name.trim(); $('fu').value = s.url_resolved || s.url; $('fl').value = s.favicon || '';
+  [...$('results').children].forEach(x => x.style.outline = x === li ? '2px solid var(--or)' : '');
+});
+const tester = new Audio();
+function testStop() { tester.pause(); tester.removeAttribute('src'); $('test').textContent = 'Test'; }
+$('test').onclick = async () => {
+  if (!tester.paused) return testStop();
+  const u = $('fu').value.trim(); if (!u) return;
+  if (/\.m3u8/i.test(u) && !tester.canPlayType('application/vnd.apple.mpegurl')) { $('test').textContent = 'Save, then play from the dial'; return; }
+  if (playing) toggle();
+  tester.src = u;
+  try { await tester.play(); $('test').textContent = 'Stop test'; } catch { $('test').textContent = 'No sound — check the link'; }
+};
+$('save').onclick = () => {
+  testStop();
+  const s = { name: $('fn').value.trim() || 'Station', url: $('fu').value.trim(), logo: $('fl').value.trim(), find: $('q').value.trim() };
+  if (editing < 0) presets.push(s); else presets[editing] = { ...presets[editing], ...s };
+  save(); renderList(); one.close();
+};
+$('del').onclick = () => {
+  if (editing < 0) return;
+  presets.splice(editing, 1);
+  if (!presets.length) presets = SEED.map(s => ({ ...s, logo: '' }));
+  cur = Math.min(cur, presets.length - 1);
+  save(); renderList(); testStop(); one.close();
+};
+
+/* ---------- go ---------- */
+load(); wakeUI(); render(); acquire();
+addEventListener('resize', () => render());
+lookupAll(false); // fills in any missing stream links and logos on first run
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+}
