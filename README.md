@@ -8,6 +8,9 @@ A landscape radio dial for up to ten live internet stations per person. Swipe to
 - **Voice:** tap the mic and say a station ("Radio 4", "Absolute eighties"), or "stop", "next", "preset 3".
 - Free on Cloudflare's free tier. Cloudflare builds nothing here, so no GitHub Actions minutes are used.
 
+## Decisions
+Why it is built the way it is: [docs/DECISIONS.md](docs/DECISIONS.md).
+
 ## API (shared with the Android app later)
 | | |
 |---|---|
