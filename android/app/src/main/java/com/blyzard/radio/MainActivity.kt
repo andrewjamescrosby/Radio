@@ -161,7 +161,7 @@ class MainActivity : AppCompatActivity() {
         c.prepare(); c.play()
     }
 
-    private fun listen() {
+    private fun startListening() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 2); return
         }
@@ -189,24 +189,26 @@ class MainActivity : AppCompatActivity() {
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, perms, results)
-        if (code == 2 && results.firstOrNull() == PackageManager.PERMISSION_GRANTED) listen()
+        if (code == 2 && results.firstOrNull() == PackageManager.PERMISSION_GRANTED) startListening()
     }
 
     // ---------- page -> native ----------
 
     private inner class Bridge {
-        @JavascriptInterface fun play(presetsJson: String, index: Int) = runOnUiThread { play(presetsJson, index) }
-        @JavascriptInterface fun stop() = runOnUiThread { controller?.pause() }
+        @JavascriptInterface fun play(presetsJson: String, index: Int) { runOnUiThread { this@MainActivity.play(presetsJson, index) } }
+        @JavascriptInterface fun stop() { runOnUiThread { controller?.pause() } }
         @JavascriptInterface fun presetsChanged(presetsJson: String) { Stations.setFromJson(this@MainActivity, presetsJson) }
         @JavascriptInterface fun profile(id: Int, name: String) { Stations.setProfile(this@MainActivity, Person(id, name)) }
         @JavascriptInterface fun setBuffer(secs: Int) { Stations.setBufferSecs(this@MainActivity, secs) }
-        @JavascriptInterface fun setVolume(v: Double) = runOnUiThread { controller?.volume = v.toFloat().coerceIn(0f, 1f) }
-        @JavascriptInterface fun keepScreenOn(on: Boolean) = runOnUiThread {
-            if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        @JavascriptInterface fun setVolume(v: Double) { runOnUiThread { controller?.volume = v.toFloat().coerceIn(0f, 1f) } }
+        @JavascriptInterface fun keepScreenOn(on: Boolean) {
+            runOnUiThread {
+                if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
         }
-        @JavascriptInterface fun listen() = runOnUiThread { this@MainActivity.listen() }
-        @JavascriptInterface fun ready() = runOnUiThread { pushState() }
-        @JavascriptInterface fun open(url: String) = runOnUiThread { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        @JavascriptInterface fun listen() { runOnUiThread { startListening() } }
+        @JavascriptInterface fun ready() { runOnUiThread { pushState() } }
+        @JavascriptInterface fun open(url: String) { runOnUiThread { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
     }
 }
