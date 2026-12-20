@@ -37,6 +37,17 @@ object Stations {
     fun lastIndex(ctx: Context) = prefs(ctx).getInt("lastIndex", 0)
     fun setLastIndex(ctx: Context, i: Int) = prefs(ctx).edit().putInt("lastIndex", i).apply()
 
+    fun bufferSecs(ctx: Context) = prefs(ctx).getInt("bufferSecs", 10)
+    fun setBufferSecs(ctx: Context, v: Int) = prefs(ctx).edit().putInt("bufferSecs", v.coerceIn(0, 120)).apply()
+
+    /** The page's current presets (it saves them to the server too). */
+    fun setFromJson(ctx: Context, json: String) {
+        val list = parse(json)
+        if (list.isEmpty()) return
+        prefs(ctx).edit().putString("presets", json).apply()
+        memo = list
+    }
+
     @Volatile private var memo: List<Station>? = null
 
     /** The cached list, straight away (empty if never loaded). */

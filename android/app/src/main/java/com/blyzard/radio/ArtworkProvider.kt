@@ -48,8 +48,21 @@ class ArtworkProvider : ContentProvider() {
             c.connectTimeout = 8000; c.readTimeout = 10000
             try {
                 if (c.responseCode !in 200..299) throw FileNotFoundException()
+                val bytes = c.inputStream.use { it.readBytes() }
                 val tmp = File(f.parentFile, f.name + ".part")
-                c.inputStream.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
+                val head = String(bytes, 0, minOf(bytes.size, 512)).lowercase()
+                if (head.contains("<svg") || head.trimStart().startsWith("<?xml")) {
+                    // draw the SVG at 512 px, keeping its shape
+                    val svg = com.caverock.androidsvg.SVG.getFromString(String(bytes))
+                    val w = svg.documentWidth.takeIf { it > 0 } ?: svg.documentViewBox?.width() ?: 512f
+                    val h = svg.documentHeight.takeIf { it > 0 } ?: svg.documentViewBox?.height() ?: 512f
+                    val scale = 512f / maxOf(w, h)
+                    val bmp = android.graphics.Bitmap.createBitmap(maxOf(1, (w * scale).toInt()), maxOf(1, (h * scale).toInt()), android.graphics.Bitmap.Config.ARGB_8888)
+                    svg.setDocumentWidth("100%"); svg.setDocumentHeight("100%")
+                    if (svg.documentViewBox == null) svg.setDocumentViewBox(0f, 0f, w, h)
+                    svg.renderToCanvas(android.graphics.Canvas(bmp))
+                    tmp.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                } else tmp.writeBytes(bytes)
                 if (!tmp.renameTo(f)) throw FileNotFoundException()
             } catch (e: Exception) {
                 throw FileNotFoundException(e.message)

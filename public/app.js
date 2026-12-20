@@ -1,5 +1,9 @@
 {
 const $ = id => document.getElementById(id);
+// Inside the Android app, the native side plays the audio (so it keeps going in the
+// background and stays in step with Android Auto), listens for voice and keeps the screen on.
+const NATIVE = window.RadioNative || null;
+const nat = (fn, ...a) => { try { return NATIVE && NATIVE[fn](...a); } catch { } };
 const KEY = 'radio.presets.v1', VKEY = 'radio.vol', CKEY = 'radio.current', WKEY = 'radio.wake';
 const MAX = 10;
 
@@ -57,6 +61,7 @@ async function api(path, opts = {}) {
 let pushT;
 function save() {
   try { localStorage.setItem(pkey(), JSON.stringify(presets, (k, v) => k === '_checking' ? undefined : v)); } catch { }
+  nat('presetsChanged', JSON.stringify(presets));
   if (!profile) return;
   clearTimeout(pushT);
   pushT = setTimeout(() => api(`/people/${profile.id}/presets`, { method: 'PUT', body: JSON.stringify(presets) }).catch(() => { }), 600);
@@ -75,6 +80,7 @@ function setProfile(p) {
   profile = p;
   try { localStorage.setItem(PKEY, JSON.stringify(p)); } catch { }
   $('who').textContent = p.name;
+  nat('profile', p.id, p.name);
   if (playing) toggle();
   loadLocal(); render(); pull();
 }
@@ -147,13 +153,13 @@ const icon = d => `https://www.google.com/s2/favicons?domain=${d}&sz=256`;
 const KNOWN = {
   'heart uk': { logo: icon('heart.co.uk') },
   'absolute 80s': { logo: icon('absoluteradio.co.uk'), search: 'Absolute Radio 80s' }, // listed under its full name
-  'hits radio': { logo: icon('planetradio.co.uk') },
+  'hits radio': { logo: 'https://upload.wikimedia.org/wikipedia/en/thumb/5/59/Hits_Radio_2024.svg/640px-Hits_Radio_2024.svg.png' },
   'classic fm': { logo: icon('classicfm.com') },
   'fip': { logo: icon('radiofrance.fr') },
   'capital uk': { url: 'https://media-ssl.musicradio.com/CapitalUK', logo: icon('capitalfm.com') },
   'fun kids': { logo: icon('funkidslive.com') },
 };
-const LOOKV = 'radio.lookup5.';
+const LOOKV = 'radio.lookup6.';
 async function lookupAll(force) {
   let changed = false;
   // after a matching or logo fix, every device does one full refresh of links and logos
@@ -274,6 +280,12 @@ try { const v = localStorage.getItem(BKEY); if (v !== null) bufSecs = +v; } catc
 let ownBuffer = false; // true when we feed the player ourselves (MediaSource), so we handle dropouts
 
 async function start(isRetry = false) {
+  if (NATIVE) {
+    if (!presets[cur]?.url) { status('No stream link yet — open Presets to set one'); return; }
+    playing = true; setIcon(); status('Tuning…');
+    nat('play', JSON.stringify(presets), cur);
+    return;
+  }
   const s = presets[cur];
   if (!s?.url) { status('No stream link yet — open Presets to set one'); return; }
   if (!isRetry) tries = 0;
@@ -452,7 +464,7 @@ function tune(i) {
   if (playing) start(); else status('Tap play to listen');
 }
 function toggle() {
-  if (playing) { playing = false; stopStream(); setIcon(); status('Stopped'); }
+  if (playing) { playing = false; if (NATIVE) nat('stop'); else stopStream(); setIcon(); status('Stopped'); }
   else start();
 }
 $('play').onclick = toggle;
@@ -472,18 +484,20 @@ function media() {
 
 /* ---------- keep the screen on ---------- */
 async function acquire() {
+  if (NATIVE) { nat('keepScreenOn', wantWake); return; }
   if (!wantWake || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
   try { lock = await navigator.wakeLock.request('screen'); lock.addEventListener('release', () => { lock = null; }); } catch { }
 }
 function wakeUI() {
   $('wake').classList.toggle('on', wantWake);
   $('wake').setAttribute('aria-pressed', wantWake);
-  $('waketxt').textContent = !('wakeLock' in navigator) ? 'Not supported' : wantWake ? 'Screen on' : 'Screen may sleep';
+  $('waketxt').textContent = !NATIVE && !('wakeLock' in navigator) ? 'Not supported' : wantWake ? 'Screen on' : 'Screen may sleep';
 }
 $('wake').onclick = async () => {
   wantWake = !wantWake;
   try { localStorage.setItem(WKEY, wantWake ? 'on' : 'off'); } catch { }
-  if (wantWake) await acquire(); else if (lock) { await lock.release(); lock = null; }
+  if (NATIVE) nat('keepScreenOn', wantWake);
+  else if (wantWake) await acquire(); else if (lock) { await lock.release(); lock = null; }
   wakeUI();
 };
 // Android drops the lock whenever the app is hidden; take it back on return
@@ -604,6 +618,7 @@ function setBuf(v) {
   bufSecs = v;
   try { localStorage.setItem(BKEY, v); } catch { }
   $('buf').value = String(v); $('bufbtn').textContent = bufLabel(v);
+  if (NATIVE) { nat('setBuffer', v); return; }
   // no restart: a bigger buffer builds up by playing slightly slower; a smaller one jumps forward now
   if (playing && cushion() > v + 5) skipTo(v);
   pace();
@@ -663,7 +678,24 @@ function matchStation(said) {
   });
   return score >= 10 ? best : -1;
 }
-if (!SR) $('mic').style.display = 'none';
+function heard(alts) {
+  const said = norm(alts[0] || '');
+  if (/^(stop|pause|off)$/.test(said)) { if (playing) toggle(); return; }
+  if (/^(play|start|on|resume)$/.test(said)) { if (!playing) start(); return; }
+  if (/^(next|skip)/.test(said)) { if (cur < presets.length - 1) { goTo(cur + 1); tune(cur + 1); } return; }
+  if (/^(previous|back)/.test(said)) { if (cur > 0) { goTo(cur - 1); tune(cur - 1); } return; }
+  for (const a of alts) {
+    const i = matchStation(a);
+    if (i >= 0 && i < presets.length) { goTo(i); cur = i; showNow(); start(); return; }
+  }
+  status(`No preset called “${alts[0]}”`);
+}
+if (NATIVE) {
+  // Android's own speech recogniser (the web one isn't available inside the app)
+  window.radioNativeListening = on => { $('mic').classList.toggle('on', !!on); if (on) status('Listening…'); };
+  window.radioNativeHeard = text => { $('mic').classList.remove('on'); if (text) heard([text]); else status('Didn’t catch that'); };
+  $('mic').onclick = () => nat('listen');
+} else if (!SR) $('mic').style.display = 'none';
 else {
   const rec = new SR();
   rec.lang = 'en-GB'; rec.interimResults = false; rec.maxAlternatives = 3;
@@ -671,24 +703,35 @@ else {
   rec.onstart = () => { on = true; $('mic').classList.add('on'); status('Listening…'); };
   rec.onend = () => { on = false; $('mic').classList.remove('on'); };
   rec.onerror = () => status('Didn’t catch that');
-  rec.onresult = e => {
-    const alts = [...e.results[0]].map(a => a.transcript);
-    const said = norm(alts[0]);
-    if (/^(stop|pause|off)$/.test(said)) { if (playing) toggle(); return; }
-    if (/^(play|start|on|resume)$/.test(said)) { if (!playing) start(); return; }
-    if (/^(next|skip)/.test(said)) { if (cur < presets.length - 1) { goTo(cur + 1); tune(cur + 1); } return; }
-    if (/^(previous|back)/.test(said)) { if (cur > 0) { goTo(cur - 1); tune(cur - 1); } return; }
-    for (const a of alts) {
-      const i = matchStation(a);
-      if (i >= 0 && i < presets.length) { goTo(i); cur = i; showNow(); start(); return; }
-    }
-    status(`No preset called “${alts[0]}”`);
-  };
+  rec.onresult = e => heard([...e.results[0]].map(a => a.transcript));
   $('mic').onclick = () => { try { on ? rec.stop() : rec.start(); } catch { } };
+}
+
+/* ---------- Android app: state coming back from the native player ---------- */
+if (NATIVE) {
+  // { playing, index, text }: also fires when the car or the lock screen changes station
+  window.radioNative = st => {
+    if (typeof st === 'string') try { st = JSON.parse(st); } catch { return; }
+    if (st.index >= 0 && st.index < presets.length && st.index !== cur) {
+      cur = st.index; goTo(cur); showNow();
+      try { localStorage.setItem(CKEY + '.' + (profile?.id ?? 'local'), cur); } catch { }
+    }
+    playing = !!st.playing; setIcon();
+    if (st.text) status(st.text, st.live);
+  };
+  $('full').style.display = 'none'; // the app is already full screen
+  $('vol').oninput = e => { nat('setVolume', +e.target.value); try { localStorage.setItem(VKEY, e.target.value); } catch { } };
 }
 
 /* ---------- go ---------- */
 load(); wakeUI(); render(); acquire();
+if (NATIVE) {
+  nat('setBuffer', bufSecs);
+  nat('setVolume', +$('vol').value);
+  if (profile) nat('profile', profile.id, profile.name);
+  nat('presetsChanged', JSON.stringify(presets));
+  nat('ready'); // ask for the current playing state
+}
 addEventListener('resize', () => render());
 if (profile) { $('who').textContent = profile.name; pull(); }
 else openPick(); // first open on this device: pick who you are

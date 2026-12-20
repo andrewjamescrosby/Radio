@@ -77,6 +77,20 @@ class PlaybackService : MediaLibraryService() {
         })
 
         session = MediaLibrarySession.Builder(this, player, Callback()).build()
+        main.post(pace)
+    }
+
+    /**
+     * The buffer setting (from the dial's Buffer button): play 4% slower, pitch kept, until
+     * that much audio is in hand (about 2.4 s gained a minute), then normal speed.
+     */
+    private val pace = object : Runnable {
+        override fun run() {
+            val target = Stations.bufferSecs(this@PlaybackService) * 1000L
+            val speed = if (player.isPlaying && target > 10_000 && player.totalBufferedDuration < target - 1000) 0.96f else 1f
+            if (player.playbackParameters.speed != speed) player.setPlaybackSpeed(speed)
+            main.postDelayed(this, 3000)
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
@@ -86,6 +100,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        main.removeCallbacksAndMessages(null)
         scope.cancel()
         session?.run { player.release(); release() }
         session = null

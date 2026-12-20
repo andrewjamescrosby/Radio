@@ -1,122 +1,119 @@
 package com.blyzard.radio
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
+import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.Gravity
-import android.view.View
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.HorizontalScrollView
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.TextView
-import androidx.appcompat.app.AlertDialog
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /**
- * The phone screen: your ten presets as big tiles and a big play button. Playback itself
- * lives in PlaybackService, which Android Auto uses too. The swipe dial stays in the web
- * app; this screen is for setting a profile and quick control.
+ * The phone screen is the web app itself (radio.blyzard.com): the full dial, presets
+ * editor, profiles and buffer setting. It hands the audio to PlaybackService through the
+ * RadioNative bridge, so it plays in the background, shows on the lock screen and stays
+ * in step with Android Auto.
  */
 class MainActivity : AppCompatActivity() {
 
-    private val BG = Color.parseColor("#0D0E10")
-    private val SURF = Color.parseColor("#17191C")
-    private val INK = Color.parseColor("#E8E9EB")
-    private val MUT = Color.parseColor("#8B9098")
-    private val OR = Color.parseColor("#FF5A14")
-
+    private lateinit var web: WebView
     private var controllerFuture: ListenableFuture<MediaController>? = null
-    private val controller get() = controllerFuture?.takeIf { it.isDone }?.get()
+    private val controller get() = controllerFuture?.takeIf { it.isDone }?.let { runCatching { it.get() }.getOrNull() }
+    private var recognizer: SpeechRecognizer? = null
+    private var pendingPlay: Pair<String, Int>? = null
 
-    private lateinit var who: Button
-    private lateinit var status: TextView
-    private lateinit var play: Button
-    private lateinit var row: LinearLayout
-    private var stations: List<Station> = emptyList()
-
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) // radio on the dashboard
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.parseColor("#0D0E10")))
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BG)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+        web = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#0D0E10"))
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.userAgentString = settings.userAgentString + " RadioAndroid/1"
+            addJavascriptInterface(Bridge(), "RadioNative")
+            webViewClient = object : WebViewClient() {
+                // links to other sites (e.g. a station's page) open in the browser
+                override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+                    if (req.url.host == "radio.blyzard.com") return false
+                    startActivity(Intent(Intent.ACTION_VIEW, req.url)); return true
+                }
+            }
         }
+        setContentView(web)
 
-        // top bar: name, status, profile
-        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titles.addView(TextView(this).apply { text = "Radio"; setTextColor(INK); textSize = 26f; typeface = Typeface.DEFAULT_BOLD })
-        status = TextView(this).apply { text = "Pick a station"; setTextColor(MUT); textSize = 14f }
-        titles.addView(status)
-        top.addView(titles, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        who = pill("Profile").apply { setOnClickListener { pickProfile() } }
-        top.addView(who)
-        top.addView(pill("Dial").apply {
-            setOnClickListener { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://radio.blyzard.com"))) }
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
-        root.addView(top)
-
-        // the presets, as a sideways row of big tiles
-        row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val scroller = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }
-        root.addView(scroller, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-
-        // big play / stop, easy to hit while driving
-        play = Button(this).apply {
-            text = "▶  Play"; textSize = 24f; setTextColor(Color.WHITE); isAllCaps = false
-            background = GradientDrawable().apply { cornerRadius = dp(40).toFloat(); setColor(OR) }
-            setOnClickListener { toggle() }
+        // Keep the page clear of the status and navigation bars (Android 15 draws edge to edge).
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        ViewCompat.setOnApplyWindowInsetsListener(web) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
         }
-        root.addView(play, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(80)))
+        applyBars()
 
-        setContentView(root)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { if (web.canGoBack()) web.goBack() else moveTaskToBack(true) }
+        })
 
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
 
-        who.text = Stations.profileName(this).ifBlank { "Profile" }
-        stations = Stations.cached(this)
-        drawTiles()
-        if (Stations.profileId(this) == 0) pickProfile() else reload()
+        if (savedInstanceState == null) web.loadUrl("https://radio.blyzard.com/?app=android") else web.restoreState(savedInstanceState)
     }
+
+    /** Landscape (the dial): hide the bars for the whole screen; swipe from the edge brings them back. */
+    private fun applyBars() {
+        val c = WindowInsetsControllerCompat(window, web)
+        c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) c.hide(WindowInsetsCompat.Type.systemBars())
+        else c.show(WindowInsetsCompat.Type.systemBars())
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) { super.onConfigurationChanged(newConfig); applyBars() }
+
+    override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); web.saveState(outState) }
 
     override fun onStart() {
         super.onStart()
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync().also { f ->
             f.addListener({
-                f.get().addListener(object : Player.Listener {
-                    override fun onEvents(player: Player, events: Player.Events) = refreshState()
+                val c = runCatching { f.get() }.getOrNull() ?: return@addListener
+                c.addListener(object : Player.Listener {
+                    override fun onEvents(player: Player, events: Player.Events) = pushState()
                 })
-                refreshState()
+                pendingPlay?.let { (json, i) -> pendingPlay = null; play(json, i) }
+                pushState()
             }, MoreExecutors.directExecutor())
         }
     }
@@ -127,103 +124,89 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
-    private fun pill(label: String) = Button(this).apply {
-        text = label; isAllCaps = false; textSize = 15f; setTextColor(INK)
-        background = GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(SURF) }
-        minHeight = dp(48); setPadding(dp(18), 0, dp(18), 0)
-    }
+    override fun onDestroy() { recognizer?.destroy(); web.destroy(); super.onDestroy() }
 
-    private fun reload() = lifecycleScope.launch {
-        stations = Stations.refresh(this@MainActivity)
-        drawTiles()
-        if (stations.isEmpty()) status.text = "No presets yet. Set them up in the web app"
-    }
+    // ---------- native -> page ----------
 
-    private fun drawTiles() {
-        row.removeAllViews()
-        val size = (resources.displayMetrics.heightPixels * 0.45).toInt().coerceIn(dp(120), dp(260))
-        stations.forEachIndexed { i, s ->
-            val tile = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                setOnClickListener { playAt(i) }
-            }
-            val img = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                setPadding(dp(12), dp(12), dp(12), dp(12))
-                background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(Color.parseColor("#F2F2F2")) }
-                contentDescription = s.name
-            }
-            tile.addView(img, LinearLayout.LayoutParams(size, size))
-            tile.addView(TextView(this).apply {
-                text = "${i + 1}. ${s.name}"; setTextColor(INK); textSize = 15f; gravity = Gravity.CENTER
-                setPadding(0, dp(6), 0, 0)
-            }, LinearLayout.LayoutParams(size, LinearLayout.LayoutParams.WRAP_CONTENT))
-            tile.tag = i
-            row.addView(tile)
-            loadLogo(s, img)
-        }
-        refreshState()
-    }
+    private fun js(code: String) = runOnUiThread { web.evaluateJavascript(code, null) }
 
-    private fun loadLogo(s: Station, img: ImageView) {
-        val uri = Stations.artworkUri(s.logo) ?: return
-        lifecycleScope.launch {
-            val bmp = withContext(Dispatchers.IO) {
-                try { contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } } catch (e: Exception) { null }
-            }
-            if (bmp != null) img.setImageBitmap(bmp)
-        }
-    }
-
-    private fun playAt(i: Int) {
+    private fun pushState() {
         val c = controller ?: return
-        c.setMediaItem(MediaItem.Builder().setMediaId("st:$i").build())
-        c.prepare(); c.play()
-        status.text = "Tuning…"
-    }
-
-    private fun toggle() {
-        val c = controller ?: return
-        if (c.isPlaying || c.playWhenReady) c.pause()
-        else if (c.mediaItemCount > 0) { c.prepare(); c.play() }
-        else playAt(Stations.lastIndex(this).coerceIn(0, (stations.size - 1).coerceAtLeast(0)))
-    }
-
-    private fun refreshState() {
-        val c = controller
-        val cur = Stations.indexOf(c?.currentMediaItem?.mediaId)
-        for (v in 0 until row.childCount) {
-            val t = row.getChildAt(v)
-            t.alpha = if (cur < 0 || t.tag == cur) 1f else 0.55f
-        }
-        if (c == null) return
+        val i = Stations.indexOf(c.currentMediaItem?.mediaId)
+        val name = c.currentMediaItem?.mediaMetadata?.title?.toString() ?: ""
         val on = c.playWhenReady
-        play.text = if (on) "■  Stop" else "▶  Play"
-        val name = stations.getOrNull(cur)?.name
-        status.text = when {
-            name == null -> "Pick a station"
-            !on -> "$name · stopped"
-            c.playbackState == Player.STATE_BUFFERING -> "$name · tuning…"
-            c.isPlaying -> "$name · live"
-            else -> name
+        val text = when {
+            !on -> if (c.mediaItemCount > 0) "Stopped" else ""
+            c.playbackState == Player.STATE_BUFFERING -> "Buffering…"
+            c.isPlaying -> bufferText(c)
+            c.playerError != null -> "Reconnecting…"
+            else -> "Tuning…"
         }
-        if (cur >= 0) (row.getChildAt(cur) as? View)?.let { v ->
-            (row.parent as? HorizontalScrollView)?.smoothScrollTo((v.left - dp(24)).coerceAtLeast(0), 0)
-        }
+        val st = JSONObject().put("playing", on).put("index", i).put("text", text).put("live", c.isPlaying).put("name", name)
+        js("window.radioNative && window.radioNative(${JSONObject.quote(st.toString())})")
     }
 
-    private fun pickProfile() = lifecycleScope.launch {
-        val people = try { Stations.people() } catch (e: Exception) { emptyList() }
-        if (people.isEmpty()) { status.text = "Can't reach radio.blyzard.com just now"; return@launch }
-        AlertDialog.Builder(this@MainActivity)
-            .setTitle("Who's listening?")
-            .setItems(people.map { it.name }.toTypedArray()) { _, w ->
-                Stations.setProfile(this@MainActivity, people[w])
-                who.text = people[w].name
-                controller?.stop()
-                reload()
+    /** "Live", or "Live · buffer 35s, building to 2 min" while the cushion grows. */
+    private fun bufferText(c: MediaController): String {
+        val target = Stations.bufferSecs(this)
+        val have = (c.totalBufferedDuration / 1000).toInt()
+        val label = if (target >= 60) "${target / 60} min" else "${target}s"
+        return if (target > 10 && have < target - 1) "Live · buffer ${have}s, building to $label" else if (target > 0) "Live · $label buffer" else "Live"
+    }
+
+    private fun play(json: String, index: Int) {
+        val c = controller ?: run { pendingPlay = json to index; return }
+        Stations.setFromJson(this, json)
+        c.setMediaItem(MediaItem.Builder().setMediaId("st:$index").build())
+        c.prepare(); c.play()
+    }
+
+    private fun listen() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 2); return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { js("window.radioNativeHeard('')"); return }
+        val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also { recognizer = it }
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(p: Bundle?) = js("window.radioNativeListening && window.radioNativeListening(true)")
+            override fun onResults(b: Bundle?) {
+                val text = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+                js("window.radioNativeHeard(${JSONObject.quote(text)})")
             }
-            .show()
+            override fun onError(error: Int) = js("window.radioNativeHeard('')")
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-GB")
+        })
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, perms, results)
+        if (code == 2 && results.firstOrNull() == PackageManager.PERMISSION_GRANTED) listen()
+    }
+
+    // ---------- page -> native ----------
+
+    private inner class Bridge {
+        @JavascriptInterface fun play(presetsJson: String, index: Int) = runOnUiThread { play(presetsJson, index) }
+        @JavascriptInterface fun stop() = runOnUiThread { controller?.pause() }
+        @JavascriptInterface fun presetsChanged(presetsJson: String) { Stations.setFromJson(this@MainActivity, presetsJson) }
+        @JavascriptInterface fun profile(id: Int, name: String) { Stations.setProfile(this@MainActivity, Person(id, name)) }
+        @JavascriptInterface fun setBuffer(secs: Int) { Stations.setBufferSecs(this@MainActivity, secs) }
+        @JavascriptInterface fun setVolume(v: Double) = runOnUiThread { controller?.volume = v.toFloat().coerceIn(0f, 1f) }
+        @JavascriptInterface fun keepScreenOn(on: Boolean) = runOnUiThread {
+            if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        @JavascriptInterface fun listen() = runOnUiThread { this@MainActivity.listen() }
+        @JavascriptInterface fun ready() = runOnUiThread { pushState() }
+        @JavascriptInterface fun open(url: String) = runOnUiThread { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
 }
