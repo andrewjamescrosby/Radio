@@ -743,7 +743,12 @@ addEventListener('resize', () => render());
 if (profile) { $('who').textContent = profile.name; pull(); }
 else openPick(); // first open on this device: pick who you are
 lookupAll(false); // fills in any missing stream links and logos on first run
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+// In the Android app the native side keeps the offline copy, so no service worker there
+// (and remove any registered by an earlier version, which got in the way offline).
+if ('serviceWorker' in navigator) {
+  if (NATIVE) navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => { });
+  else navigator.serviceWorker.register('sw.js').catch(() => { });
+}
 
 /* ---------- auto-update: when a new version is pushed, reload into it ---------- */
 // Checks when the app comes back on screen and every 15 minutes. Never interrupts a station:

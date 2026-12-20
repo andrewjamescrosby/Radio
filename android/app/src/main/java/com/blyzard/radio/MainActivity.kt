@@ -43,6 +43,7 @@ import org.json.JSONObject
 class MainActivity : AppCompatActivity() {
 
     private lateinit var web: WebView
+    private lateinit var offline: OfflineWeb
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private val controller get() = controllerFuture?.takeIf { it.isDone }?.let { runCatching { it.get() }.getOrNull() }
     private var recognizer: SpeechRecognizer? = null
@@ -53,6 +54,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.parseColor("#0D0E10")))
 
+        offline = OfflineWeb(this)
         web = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#0D0E10"))
             settings.javaScriptEnabled = true
@@ -66,6 +68,8 @@ class MainActivity : AppCompatActivity() {
                     if (req.url.host == "radio.blyzard.com") return false
                     startActivity(Intent(Intent.ACTION_VIEW, req.url)); return true
                 }
+                // opens with no signal: saved copies of the page, presets and logos
+                override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest) = offline.intercept(req)
             }
         }
         setContentView(web)

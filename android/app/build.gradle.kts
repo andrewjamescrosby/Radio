@@ -41,6 +41,15 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
+// A copy of the web app (../public) goes inside the APK, so the app opens even on its
+// very first run with no signal. Later runs use the copy saved from the live site.
+val copyWeb by tasks.registering(Copy::class) {
+    from(rootProject.file("../public")) { exclude("sw.js") }
+    into(layout.buildDirectory.dir("webassets/web"))
+}
+android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("webassets"))
+tasks.named("preBuild") { dependsOn(copyWeb) }
+
 dependencies {
     val media3 = "1.5.1"
     implementation("androidx.media3:media3-exoplayer:$media3")
