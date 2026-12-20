@@ -134,19 +134,33 @@ class MainActivity : AppCompatActivity() {
 
     private fun js(code: String) = runOnUiThread { web.evaluateJavascript(code, null) }
 
+    // Behind live: set when playback resumes after a pause on the same station (the player
+    // carries on from its buffer). Cleared by Go live, a new station, or a fresh start.
+    private var behind = false
+    private var lastOn = false
+    private var lastId: String? = null
+    private var fresh = false
+
     private fun pushState() {
         val c = controller ?: return
         val i = Stations.indexOf(c.currentMediaItem?.mediaId)
+        val id = c.currentMediaItem?.mediaId
+        val onNow = c.playWhenReady
+        if (id != lastId) behind = false
+        else if (onNow && !lastOn && !fresh && c.mediaItemCount > 0) behind = true
+        if (onNow) fresh = false
+        lastOn = onNow; lastId = id
         val name = c.currentMediaItem?.mediaMetadata?.title?.toString() ?: ""
         val on = c.playWhenReady
         val text = when {
             !on -> if (c.mediaItemCount > 0) "Stopped" else ""
             c.playbackState == Player.STATE_BUFFERING -> "Buffering…"
+            c.isPlaying && behind -> "Playing from where you paused"
             c.isPlaying -> bufferText(c)
             c.playerError != null -> "Reconnecting…"
             else -> "Tuning…"
         }
-        val st = JSONObject().put("playing", on).put("index", i).put("text", text).put("live", c.isPlaying).put("name", name)
+        val st = JSONObject().put("playing", on).put("index", i).put("text", text).put("live", c.isPlaying && !behind).put("name", name).put("behind", behind && on)
         js("window.radioNative && window.radioNative(${JSONObject.quote(st.toString())})")
     }
 
@@ -161,8 +175,18 @@ class MainActivity : AppCompatActivity() {
     private fun play(json: String, index: Int) {
         val c = controller ?: run { pendingPlay = json to index; return }
         Stations.setFromJson(this, json)
+        fresh = true; behind = false
         c.setMediaItem(MediaItem.Builder().setMediaId("st:$index").build())
         c.prepare(); c.play()
+    }
+
+    /** Drop the buffer and reconnect, which lands on the live broadcast. */
+    private fun goLive() {
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) return
+        fresh = true; behind = false
+        c.stop(); c.prepare(); c.play()
+        pushState()
     }
 
     private fun startListening() {
@@ -213,6 +237,7 @@ class MainActivity : AppCompatActivity() {
         }
         @JavascriptInterface fun listen() { runOnUiThread { startListening() } }
         @JavascriptInterface fun ready() { runOnUiThread { pushState() } }
+        @JavascriptInterface fun goLive() { runOnUiThread { this@MainActivity.goLive() } }
         @JavascriptInterface fun open(url: String) { runOnUiThread { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
     }
 }

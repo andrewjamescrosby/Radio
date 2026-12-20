@@ -725,7 +725,9 @@ if (NATIVE) {
     }
     playing = !!st.playing; setIcon();
     if (st.text) status(st.text, st.live);
+    $('golive').hidden = !st.behind;
   };
+  $('golive').onclick = () => { $('golive').hidden = true; status('Going live…'); nat('goLive'); };
   $('full').style.display = 'none'; // the app is already full screen
   $('vol').oninput = e => { nat('setVolume', +e.target.value); try { localStorage.setItem(VKEY, e.target.value); } catch { } };
 }

@@ -66,6 +66,8 @@ footer>*{pointer-events:auto}
 #play svg{width:44%;height:44%}
 #mic{width:clamp(76px,22vh,104px);height:clamp(76px,22vh,104px);border-radius:50%;background:var(--surf);color:var(--ink);display:grid;place-items:center;flex:none}
 #mic svg{width:42%;height:42%}
+#golive{height:clamp(56px,14vh,72px);padding:0 22px;border-radius:40px;background:var(--surf);color:var(--or);border:2px solid var(--or);font-size:19px;font-weight:700;flex:none;align-self:center}
+#golive[hidden]{display:none}
 #mic.on{background:var(--surf2);color:var(--or)}
 #vol{width:100%;accent-color:var(--or);height:36px}
 #hint{color:var(--mut);font-size:13px}
@@ -133,6 +135,7 @@ input[type=text],input[type=url],input[type=search]{width:100%;font:16px Geist,s
 
   <footer>
     <button id="play" aria-label="Play"><svg id="pi" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg></button>
+    <button id="golive" hidden aria-label="Jump to the live broadcast">● Go live</button>
     <button id="mic" aria-label="Say a station"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
     <div id="right">
     <button id="bufbtn" title="Tap to change how much audio is held before playing" style="min-height:48px;padding:0 16px;border-radius:24px;background:var(--surf);color:var(--ink);font-size:15px;font-weight:500;flex:none">Buffer</button>
