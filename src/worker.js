@@ -39,7 +39,7 @@ async function logo(u) {
   const src = httpUrl(u);
   if (!src) return new Response('bad logo link', { status: 400, headers: cors });
   try {
-    const r = await fetch(src, { headers: { 'user-agent': 'radio.blyzard.com logo fetch', accept: 'image/*' }, cf: { cacheTtl: 604800, cacheEverything: true }, redirect: 'follow' });
+    const r = await fetch(src, { headers: { 'user-agent': 'RadioBlyzard/1.0 (+https://radio.blyzard.com; family radio app)', accept: 'image/*' }, cf: { cacheTtl: 604800, cacheEverything: true }, redirect: 'follow' });
     const type = r.headers.get('content-type') || '';
     const size = +(r.headers.get('content-length') || 0);
     if (!r.ok || !/^image\//i.test(type) || size > 1048576) return new Response('no logo', { status: 404, headers: cors });
@@ -51,12 +51,31 @@ async function logo(u) {
   }
 }
 
+// The open station directory (Radio Browser), fetched here rather than from the phone:
+// one address for the app, and it keeps working inside the Android app. Only the
+// station search is passed through. Results cached for a day.
+const RB = ['de1', 'de2', 'fi1', 'nl1'].map(m => `https://${m}.api.radio-browser.info`);
+async function directory(url) {
+  const qs = url.search;
+  for (const m of RB) {
+    try {
+      const r = await fetch(`${m}/json/stations/search${qs}`, {
+        headers: { 'user-agent': 'RadioBlyzard/1.0 (+https://radio.blyzard.com)', accept: 'application/json' },
+        cf: { cacheTtl: 86400, cacheEverything: true },
+      });
+      if (r.ok) return new Response(await r.text(), { headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=3600', ...cors } });
+    } catch { }
+  }
+  return json({ error: 'directory unreachable' }, 502);
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
     if (url.pathname === '/api/logo') return logo(url.searchParams.get('u'));
+    if (url.pathname === '/api/search') return directory(url);
 
     try {
       const parts = url.pathname.split('/').filter(Boolean); // ['api','people',id,'presets']

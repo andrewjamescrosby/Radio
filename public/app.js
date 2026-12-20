@@ -107,6 +107,13 @@ $('pickclose').onclick = () => $('pick').close();
 
 /* ---------- Radio Browser lookup ---------- */
 async function rb(path) {
+  // through our own server first (works inside the Android app), then the directory direct
+  if (path.startsWith('/json/stations/search?')) {
+    try {
+      const r = await fetch('/api/search?' + path.split('?')[1], { headers: { 'Accept': 'application/json' } });
+      if (r.ok) return await r.json();
+    } catch { }
+  }
   for (const m of MIRRORS) {
     try {
       const r = await fetch(m + path, { headers: { 'Accept': 'application/json' } });
@@ -153,13 +160,13 @@ const icon = d => `https://www.google.com/s2/favicons?domain=${d}&sz=256`;
 const KNOWN = {
   'heart uk': { logo: icon('heart.co.uk') },
   'absolute 80s': { logo: icon('absoluteradio.co.uk'), search: 'Absolute Radio 80s' }, // listed under its full name
-  'hits radio': { logo: 'https://upload.wikimedia.org/wikipedia/en/thumb/5/59/Hits_Radio_2024.svg/640px-Hits_Radio_2024.svg.png' },
+  'hits radio': { logo: 'https://upload.wikimedia.org/wikipedia/en/5/59/Hits_Radio_2024.svg' },
   'classic fm': { logo: icon('classicfm.com') },
   'fip': { logo: icon('radiofrance.fr') },
   'capital uk': { url: 'https://media-ssl.musicradio.com/CapitalUK', logo: icon('capitalfm.com') },
   'fun kids': { logo: icon('funkidslive.com') },
 };
-const LOOKV = 'radio.lookup6.';
+const LOOKV = 'radio.lookup7.';
 async function lookupAll(force) {
   let changed = false;
   // after a matching or logo fix, every device does one full refresh of links and logos
