@@ -1,0 +1,73 @@
+# Builds the Android app and publishes it as the "android-latest" release, so the phone
+# can download it from https://github.com/andrewjamescrosby/radio/releases/tag/android-latest
+#
+# github-actions-cost-standard, checked:
+#  - Public repo: Actions minutes are free and don't count against the allowance.
+#  - Rule 1: runs once per commit, and only when the Android code changes (paths filter).
+#  - Rule 3: one job.
+#  - Rule 5: a newer push cancels the build it replaces.
+#  - Rule 6: timeout-minutes set.
+#  - Rule 7: nothing depends on this workflow; the web app deploys through Cloudflare, not Actions.
+name: Android app
+
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write # to publish the release
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      # One fixed signing key from the repo secrets, so each new build installs over the last.
+      # Without the secrets it falls back to a throwaway debug key (uninstall before updating).
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/radio.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/radio.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No ANDROID_KEYSTORE_B64 secret: building with a debug key."
+          fi
+
+      - name: Build
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: radio
+        run: gradle --no-daemon assembleRelease
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk Radio.apk
+          gh release view android-latest >/dev/null 2>&1 || \
+            gh release create android-latest --title "Radio for Android (latest)" --notes "Latest build of the Android app. Download Radio.apk on your phone and open it to install." --latest=false
+          gh release upload android-latest Radio.apk --clobber
+          gh release edit android-latest --notes "Build ${{ github.run_number }} from ${GITHUB_SHA::7}. Download Radio.apk on your phone and open it to install."
