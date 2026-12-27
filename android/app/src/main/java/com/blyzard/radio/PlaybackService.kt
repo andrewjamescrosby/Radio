@@ -66,12 +66,30 @@ class PlaybackService : MediaLibraryService() {
             .build()
 
         player.addListener(object : Player.Listener {
+            // Dropped stream: keep reconnecting to the same station for as long as it's meant
+            // to be playing, backing off up to 30 s between tries.
             override fun onPlayerError(error: PlaybackException) {
-                // Dropped stream: reconnect quietly a few times before giving up.
-                if (retries++ < 5) main.postDelayed({ player.prepare(); player.play() }, 2000L * retries)
+                if (!player.playWhenReady) return
+                retries++
+                main.postDelayed({ if (player.playWhenReady) reconnect() }, minOf(2000L * retries, 30_000L))
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) retries = 0 }
+
+            // Many radio servers close each listener's connection after a while (often 20 to
+            // 30 minutes). The player sees that as the stream ending and would stop, or move on
+            // to the next preset. A live station never really ends, so reconnect to it.
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED && player.playWhenReady) main.postDelayed({ reconnect() }, 500)
+            }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    // the stream ended and the playlist moved on by itself: go back to the station
+                    val back = Stations.lastIndex(this@PlaybackService)
+                    if (back in 0 until player.mediaItemCount && back != player.currentMediaItemIndex) {
+                        main.post { player.seekToDefaultPosition(back); player.prepare(); player.play() }
+                        return
+                    }
+                }
                 Stations.indexOf(item?.mediaId).takeIf { it >= 0 }?.let { Stations.setLastIndex(this@PlaybackService, it) }
             }
         })
@@ -91,6 +109,14 @@ class PlaybackService : MediaLibraryService() {
             if (player.playbackParameters.speed != speed) player.setPlaybackSpeed(speed)
             main.postDelayed(this, 3000)
         }
+    }
+
+    /** Reconnect to the current station at the live point. */
+    private fun reconnect() {
+        if (player.mediaItemCount == 0) return
+        player.seekToDefaultPosition(player.currentMediaItemIndex)
+        player.prepare()
+        player.play()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
